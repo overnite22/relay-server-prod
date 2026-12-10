@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-FROM alpine:3.24 AS build
+FROM alpine:3.25 AS build
 RUN apk add --no-cache build-base pkgconf libtool autoconf automake curl \
     ca-certificates cairo-dev libjpeg-turbo-dev libpng-dev util-linux-dev \
     libvncserver-dev libssh2-dev openssl-dev pango-dev pulseaudio-dev \
@@ -16,7 +16,7 @@ RUN curl -fsSLo guacamole.tar.gz https://archive.apache.org/dist/guacamole/1.6.0
     && scanelf --needed --nobanner --recursive /usr/local /usr/lib/freerdp3 \
       | awk '{gsub(/,/,"\n",$2);print $2}' | sort -u | grep -v '^libguac' \
       | sed 's/^/so:/' > /runtime-packages
-FROM alpine:3.24
+FROM alpine:3.25
 COPY --from=build /runtime-packages /tmp/runtime-packages
 RUN xargs apk add --no-cache < /tmp/runtime-packages \
     && apk add --no-cache ca-certificates font-dejavu netcat-openbsd \
