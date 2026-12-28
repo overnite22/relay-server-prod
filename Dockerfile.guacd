@@ -18,7 +18,8 @@ RUN curl -fsSLo guacamole.tar.gz https://archive.apache.org/dist/guacamole/1.6.0
       | sed 's/^/so:/' > /runtime-packages
 FROM alpine:3.24
 COPY --from=build /runtime-packages /tmp/runtime-packages
-RUN xargs apk add --no-cache < /tmp/runtime-packages \
+RUN apk upgrade --no-cache \
+    && xargs apk add --no-cache < /tmp/runtime-packages \
     && apk add --no-cache ca-certificates font-dejavu netcat-openbsd \
     && mkdir -p /licenses && apk info -a > /licenses/system-packages.txt \
     && rm /tmp/runtime-packages \
