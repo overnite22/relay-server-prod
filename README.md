@@ -122,6 +122,18 @@ secrets; previous credential versions are encrypted like the vault and revealing
 passwords is limited to the people who manage backups (local administrator or `RELAY_ADMIN_USERS`) from a web
 session. Wake-on-LAN broadcasts do not leave a Docker bridge network: use host or macvlan networking.
 
+## Relay Desktop connections through the server
+
+Away from the network of the server, Relay Desktop 0.4.0 and later reaches the machines through Relay, without a VPN:
+`GET /api/entries/{id}/relay` is a WebSocket carrying the TCP bytes of the session.
+
+- Device tokens only. Only the host and port of the entry are reachable, plus 80 and 443 for a web entry: this is not an
+  open proxy. The loopback of the server, link-local addresses, guacd and the port of Relay itself are refused.
+- 128 connections per user and 512 in total. Opening and closing (duration, volume) are written to the activity log.
+  Revoking the device closes its connections.
+- The reverse proxy must forward WebSockets under `/api/`, as for the consoles. A ping leaves every 25 seconds.
+- RDP, SSH and HTTPS stay encrypted up to the machine. VNC and plain HTTP do not: the proxy that ends HTTPS can read them.
+
 ## Images and updates
 
 Relay runs as nonroot in a distroless image. The supplied guacd image builds Apache Guacamole

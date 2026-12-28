@@ -17,6 +17,8 @@ const LABELS: Record<string, string> = {
   "entry.create": "Entrée créée",
   "entry.update": "Entrée modifiée",
   "entry.delete": "Entrée supprimée",
+  "relay.open": "Connexion par le serveur",
+  "relay.close": "Fin de connexion par le serveur",
   "entry.wake": "Réveil (Wake-on-LAN)",
   "tools.dns": "Outil réseau : DNS",
   "tools.ports": "Outil réseau : ports",

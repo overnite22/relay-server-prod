@@ -272,6 +272,7 @@ var settingLabels = map[string]string{
 	"tunnels":             "Tunnels SSH",
 	"mac":                 "Adresse MAC",
 	"wolBroadcast":        "Diffusion du réveil",
+	"relayRoute":          "Passage par le serveur Relay",
 	"wakeBeforeOpen":      "Réveil avant l'ouverture",
 	"webOpen":             "Ouverture de la page",
 	"webAutoFill":         "Remplissage automatique",

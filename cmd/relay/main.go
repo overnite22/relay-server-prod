@@ -8,11 +8,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +25,12 @@ import (
 	"github.com/overnite22/relay-public/internal/vault"
 	"github.com/overnite22/relay-public/web"
 )
+
+func listenPort(addr string) int {
+	_, p, _ := net.SplitHostPort(addr)
+	n, _ := strconv.Atoi(p)
+	return n
+}
 
 func env(key, def string) string {
 	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
@@ -146,6 +154,7 @@ func run(log *slog.Logger) error {
 		RecordingsDir:   filepath.Join(dataDir, "recordings"),
 		Vault:           v,
 		Auth:            a,
+		ListenPort:      listenPort(env("RELAY_LISTEN", ":8080")),
 		GuacdAddr:       env("RELAY_GUACD_ADDR", "guacd:4822"),
 		BridgeHost:      env("RELAY_BRIDGE_HOST", ""),
 		PublicOrigin:    strings.TrimRight(env("RELAY_PUBLIC_ORIGIN", ""), "/"),

@@ -202,7 +202,7 @@ func TestVersionsOverHTTP(t *testing.T) {
 		t.Fatalf("journal : %+v", a)
 	}
 	var me struct{ Features []string }
-	if e.do("GET", "/api/me", nil, &me); len(me.Features) != 2 {
+	if e.do("GET", "/api/me", nil, &me); len(me.Features) != 3 {
 		t.Fatalf("fonctions annoncées : %v", me.Features)
 	}
 }

@@ -43,6 +43,7 @@ type Options struct {
 	// il active les consoles Proxmox natives, relayées par guacd.
 	BridgeHost    string
 	RecordingsDir string
+	ListenPort    int    // port d'écoute de Relay, jamais joignable par /entries/{id}/relay
 	PublicOrigin  string // ex. https://relay.example.com ; vide = même hôte
 	Static        http.Handler
 	Log           *slog.Logger
@@ -59,6 +60,10 @@ type Server struct {
 	diagnostics diagnosticCache
 	// credentialMu : lecture puis écriture d'un identifiant et de son historique.
 	credentialMu sync.Mutex
+	relays       relayUsage
+	// relayLoopback : boucle locale joignable (développement et tests).
+	relayLoopback bool
+	pingEvery     time.Duration
 }
 
 // New construit le serveur.
@@ -67,6 +72,7 @@ func New(opt Options) *Server {
 		opt.Log = slog.Default()
 	}
 	s := &Server{login: loginGate{work: make(chan struct{}, 4)}, opt: opt, tokens: newSessionTokens(), log: opt.Log, runs: runRegistry{runs: map[string]*activeRun{}}}
+	s.relayLoopback = opt.Auth != nil && opt.Auth.Mode() == "dev"
 	if opt.Auth != nil && opt.Store != nil {
 		opt.Auth.SetTokenResolver(s.resolveDeviceToken)
 		opt.Auth.SetLocalResolver(s.resolveLocalSession)
@@ -141,6 +147,7 @@ func (s *Server) Handler() http.Handler {
 			s.commandRoutes(r)
 			s.trashRoutes(r)
 			s.toolRoutes(r)
+			s.relayRoutes(r)
 			s.credentialHistoryRoutes(r)
 		})
 		if s.opt.Static != nil && !s.localMode() {

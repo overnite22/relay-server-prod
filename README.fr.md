@@ -123,6 +123,20 @@ affichage est journalisé. L'export des mots de passe est réservé aux personne
 (administrateur local ou `RELAY_ADMIN_USERS`), depuis une session web. La diffusion Wake-on-LAN ne sort pas
 d'un réseau Docker « bridge » : utilisez un réseau « host » ou macvlan.
 
+## Connexions de Relay Desktop par le serveur
+
+Hors du réseau du serveur, Relay Desktop 0.4.0 et plus joint les machines à travers Relay, sans VPN :
+`GET /api/entries/{id}/relay` est un WebSocket qui transporte les octets TCP de la session.
+
+- Jetons d'appareil uniquement. Seuls l'hôte et le port de l'entrée sont accessibles, plus 80 et 443 pour une entrée
+  web : ce n'est pas un proxy ouvert. La boucle locale du serveur, les adresses lien-local, guacd et le port de Relay
+  sont refusés.
+- 128 connexions par utilisateur, 512 au total. Ouverture et fin (durée, volume) sont inscrites au journal d'activité.
+  Révoquer l'appareil coupe ses connexions.
+- Le proxy doit transmettre les WebSockets sous `/api/`, comme pour les consoles. Un ping part toutes les 25 secondes.
+- RDP, SSH et HTTPS restent chiffrés jusqu'à la machine. VNC et HTTP simple ne le sont pas : le proxy qui termine le
+  HTTPS peut les lire.
+
 ## Images et mises à jour
 
 Relay s'exécute en utilisateur non root dans une image distroless. L'image guacd fournie compile Apache Guacamole

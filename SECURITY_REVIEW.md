@@ -91,6 +91,16 @@ The maintained sidecar includes a backport of Apache GUACAMOLE-2328 for FreeRDP 
 GDI initialization and installs its custom channel plugins into the system FreeRDP plugin
 directory. These changes were exercised by the RDP desktop and file-transfer checks.
 
+## Relay Desktop connections through the server (2026-12-28)
+
+- `GET /api/entries/{id}/relay` accepts device tokens only and refuses browser sessions. The host and port come from the
+  entry, never from the request (a web entry also allows 80 and 443).
+- The address actually reached is checked after name resolution: loopback, link-local (cloud metadata), multicast,
+  guacd and the listening port of Relay are refused.
+- The token is checked again during the connection; limits apply per user and in total; opening and closing are audited.
+- Every authorised user can create entries, and so reach the hosts the server reaches. This matches the trust model:
+  do not give accounts to people who must not reach that network.
+
 ## Operational limitations
 
 SSH uses trust on first use: the initial contact must occur on a trusted network. Notes,

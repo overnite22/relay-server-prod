@@ -26,6 +26,7 @@ type env struct {
 	t   *testing.T
 	srv *httptest.Server
 	st  *store.Store
+	api *Server
 }
 
 func newEnv(t *testing.T, guacdAddr string) *env {
@@ -40,7 +41,7 @@ func newEnv(t *testing.T, guacdAddr string) *env {
 	s := New(Options{Store: st, Vault: v, Auth: a, GuacdAddr: guacdAddr, SSHHostKey: func(context.Context, string) (string, error) { return "test-key", nil }})
 	srv := httptest.NewServer(s.Handler())
 	t.Cleanup(srv.Close)
-	return &env{t: t, srv: srv, st: st}
+	return &env{t: t, srv: srv, st: st, api: s}
 }
 
 func (e *env) do(method, path string, body any, out any) int {
