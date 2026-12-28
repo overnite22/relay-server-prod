@@ -1,10 +1,12 @@
-import { Copy, Eye, Plus, Trash2 } from "lucide-react";
+import { Copy, Dices, Eye, History, Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { api } from "../api";
 import { CredentialIcon } from "../kinds";
 import type { Credential, CredentialInput } from "../types";
 import { copyText } from "./Dashboard";
 import { Confirm, Modal } from "./Modal";
+import { CredentialHistory } from "./CredentialHistory";
+import { PasswordGenerator } from "./PasswordGenerator";
 
 type SecretField = "password" | "privateKey" | "passphrase" | "totp";
 
@@ -27,12 +29,14 @@ function SecretInput({
   cred,
   value,
   onChange,
+  onGenerate,
   onToast,
 }: {
   field: SecretField;
   cred: Credential | null;
   value: string | undefined;
   onChange: (v: string | undefined) => void;
+  onGenerate?: () => void;
   onToast: (m: string) => void;
 }) {
   const stored = !!cred && !!cred[HAS[field]];
@@ -79,6 +83,7 @@ function SecretInput({
           <button type="button" className="btn small" onClick={() => onChange("")}>
             Remplacer
           </button>
+          {onGenerate && <GenerateButton onClick={onGenerate} />}
         </div>
       ) : multiline ? (
         <textarea
@@ -89,16 +94,27 @@ function SecretInput({
           spellCheck={false}
         />
       ) : (
-        <input
-          type={field === "totp" ? "text" : "password"}
-          className="mono"
-          value={value ?? ""}
-          onChange={(e) => onChange(e.target.value)}
-          autoComplete="new-password"
-          spellCheck={false}
-        />
+        <div className="field-row">
+          <input
+            type={field === "totp" ? "text" : "password"}
+            className="mono grow"
+            value={value ?? ""}
+            onChange={(e) => onChange(e.target.value)}
+            autoComplete="new-password"
+            spellCheck={false}
+          />
+          {onGenerate && <GenerateButton onClick={onGenerate} />}
+        </div>
       )}
     </label>
+  );
+}
+
+function GenerateButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="btn small" title="Générer un mot de passe" onClick={onClick}>
+      <Dices size={14} /> Générer
+    </button>
   );
 }
 
@@ -125,6 +141,8 @@ export function CredentialsDialog({
   const [form, setForm] = useState<CredentialInput>(blank(cred));
   const [error, setError] = useState("");
   const [confirmDel, setConfirmDel] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const select = (c: Credential | null, isNew = false) => {
     setCreating(isNew);
@@ -165,7 +183,8 @@ export function CredentialsDialog({
     <Modal
       title="Coffre — Identifiants"
       icon={<CredentialIcon />}
-      onClose={onClose}
+      // Échap ferme seulement la fenêtre du dessus (générateur, historique).
+      onClose={generating || historyOpen ? () => {} : onClose}
       width={860}
       height={600}
       footer={
@@ -230,16 +249,22 @@ export function CredentialsDialog({
                 </label>
               </div>
               {(Object.keys(SECRET_LABELS) as SecretField[]).map((f) => (
-                <SecretInput key={f} field={f} cred={cred} value={form[f]} onChange={(v) => setSecret(f, v)} onToast={onToast} />
+                <SecretInput key={f} field={f} cred={cred} value={form[f]} onChange={(v) => setSecret(f, v)}
+                  onGenerate={f === "password" ? () => setGenerating(true) : undefined} onToast={onToast} />
               ))}
               <label className="field">
                 <span>Notes</span>
                 <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} rows={3} />
               </label>
               {cred && (
-                <button type="button" className="btn danger small" onClick={() => setConfirmDel(true)}>
-                  <Trash2 size={14} /> Supprimer cet identifiant
-                </button>
+                <div className="field-row">
+                  <button type="button" className="btn small" onClick={() => setHistoryOpen(true)}>
+                    <History size={14} /> Historique
+                  </button>
+                  <button type="button" className="btn danger small" onClick={() => setConfirmDel(true)}>
+                    <Trash2 size={14} /> Supprimer cet identifiant
+                  </button>
+                </div>
               )}
               <button type="submit" hidden />
             </form>
@@ -250,12 +275,20 @@ export function CredentialsDialog({
           )}
         </div>
       </div>
+      {generating && (
+        <PasswordGenerator onToast={onToast} onClose={() => setGenerating(false)}
+          onUse={(v) => { setSecret("password", v); setGenerating(false); }} />
+      )}
+      {historyOpen && cred && (
+        <CredentialHistory cred={cred} onClose={() => setHistoryOpen(false)} onToast={onToast}
+          onRestored={async (saved) => { await onChanged(); setForm(blank(saved)); }} />
+      )}
       {confirmDel && cred && (
         <Confirm
           title="Supprimer l'identifiant"
           message={
             <>
-              Supprimer <b>{cred.name}</b> du coffre ? Les entrées qui l'utilisent n'auront plus d'identifiant.
+              Supprimer <b>{cred.name}</b> du coffre ? Il ira en corbeille ; les entrées qui l'utilisent n'auront plus d'identifiant tant qu'il n'est pas restauré.
             </>
           }
           danger

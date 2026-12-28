@@ -49,8 +49,10 @@ type Folder struct {
 	ID          string             `json:"id"`
 	ParentID    *string            `json:"parentId"`
 	Name        string             `json:"name"`
-	CreatedAt   time.Time          `json:"createdAt"`
-	UpdatedAt   time.Time          `json:"updatedAt"`
+	// Settings : icône et couleur du dossier (mêmes clés que les entrées).
+	Settings  json.RawMessage `json:"settings"`
+	CreatedAt time.Time       `json:"createdAt"`
+	UpdatedAt time.Time       `json:"updatedAt"`
 }
 
 // Entry est une connexion (RDP, SSH, VNC) ou un lien web.
@@ -183,6 +185,10 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("schéma : %w", err)
 	}
+	if err := migrateFolderSettings(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migration des dossiers : %w", err)
+	}
 	if err := migrate(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migration : %w", err)
@@ -190,6 +196,18 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(commandsSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("schéma des commandes : %w", err)
+	}
+	if err := migrateSnippets(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migration des extraits : %w", err)
+	}
+	if _, err := db.Exec(trashSchema + historySchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("schéma de la corbeille : %w", err)
+	}
+	if _, err := db.Exec(credentialHistorySchema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("schéma de l'historique des identifiants : %w", err)
 	}
 	if _, err := db.Exec(devicesSchema); err != nil {
 		db.Close()
@@ -239,7 +257,7 @@ func clean(s string) string { return strings.TrimSpace(s) }
 
 // ListFolders renvoie tous les dossiers triés par nom.
 func (s *Store) ListFolders(ctx context.Context) ([]Folder, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, parent_id, name, created_at, updated_at FROM folders ORDER BY name COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, parent_id, name, settings, created_at, updated_at FROM folders ORDER BY name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
@@ -249,10 +267,11 @@ func (s *Store) ListFolders(ctx context.Context) ([]Folder, error) {
 		var f Folder
 		var parent sql.NullString
 		var c, u int64
-		if err := rows.Scan(&f.ID, &parent, &f.Name, &c, &u); err != nil {
+		var st string
+		if err := rows.Scan(&f.ID, &parent, &f.Name, &st, &c, &u); err != nil {
 			return nil, err
 		}
-		f.ParentID, f.CreatedAt, f.UpdatedAt = strPtr(parent), ts(c), ts(u)
+		f.ParentID, f.Settings, f.CreatedAt, f.UpdatedAt = strPtr(parent), json.RawMessage(st), ts(c), ts(u)
 		out = append(out, f)
 	}
 	if err := rows.Err(); err != nil {
@@ -272,12 +291,13 @@ func (s *Store) getFolder(ctx context.Context, id string) (Folder, error) {
 	var f Folder
 	var parent sql.NullString
 	var c, u int64
-	err := s.db.QueryRowContext(ctx, `SELECT id, parent_id, name, created_at, updated_at FROM folders WHERE id = ?`, id).
-		Scan(&f.ID, &parent, &f.Name, &c, &u)
+	var st string
+	err := s.db.QueryRowContext(ctx, `SELECT id, parent_id, name, settings, created_at, updated_at FROM folders WHERE id = ?`, id).
+		Scan(&f.ID, &parent, &f.Name, &st, &c, &u)
 	if errors.Is(err, sql.ErrNoRows) {
 		return f, ErrNotFound
 	}
-	f.ParentID, f.CreatedAt, f.UpdatedAt = strPtr(parent), ts(c), ts(u)
+	f.ParentID, f.Settings, f.CreatedAt, f.UpdatedAt = strPtr(parent), json.RawMessage(st), ts(c), ts(u)
 	return f, err
 }
 
@@ -306,12 +326,22 @@ func (s *Store) checkParent(ctx context.Context, id string, parentID *string) er
 	return ErrInvalid{"arborescence trop profonde"}
 }
 
-// SaveFolder crée (ID vide) ou met à jour un dossier.
+// SaveFolder crée (ID vide) ou met à jour un dossier. Settings vide conserve
+// les réglages existants (clients antérieurs, déplacements).
 func (s *Store) SaveFolder(ctx context.Context, f Folder) (Folder, error) {
 	f.Name = clean(f.Name)
 	if f.Name == "" {
 		return f, ErrInvalid{"le nom du dossier est obligatoire"}
 	}
+	keep := len(f.Settings) == 0 || string(f.Settings) == "null"
+	if keep {
+		f.Settings = json.RawMessage(`{}`)
+	}
+	settings, err := normalizeOrganization(f.Settings, true)
+	if err != nil {
+		return f, err
+	}
+	f.Settings = settings
 	if f.ParentID != nil && *f.ParentID == "" {
 		f.ParentID = nil
 	}
@@ -321,8 +351,8 @@ func (s *Store) SaveFolder(ctx context.Context, f Folder) (Folder, error) {
 		if err := s.checkParent(ctx, f.ID, f.ParentID); err != nil {
 			return f, err
 		}
-		_, err := s.db.ExecContext(ctx, `INSERT INTO folders (id, parent_id, name, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`,
-			f.ID, nullable(f.ParentID), f.Name, t, t)
+		_, err := s.db.ExecContext(ctx, `INSERT INTO folders (id, parent_id, name, settings, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			f.ID, nullable(f.ParentID), f.Name, string(f.Settings), t, t)
 		if err != nil {
 			return f, err
 		}
@@ -331,27 +361,20 @@ func (s *Store) SaveFolder(ctx context.Context, f Folder) (Folder, error) {
 	if err := s.checkParent(ctx, f.ID, f.ParentID); err != nil {
 		return f, err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE folders SET parent_id = ?, name = ?, updated_at = ? WHERE id = ?`,
-		nullable(f.ParentID), f.Name, t, f.ID)
+	err = s.tracked(ctx, ItemFolder, f.ID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE folders SET parent_id = ?, name = ?, settings = CASE WHEN ? THEN settings ELSE ? END, updated_at = ? WHERE id = ?`,
+			nullable(f.ParentID), f.Name, keep, string(f.Settings), t, f.ID)
+		return err
+	})
 	if err != nil {
 		return f, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return f, ErrNotFound
 	}
 	return s.getFolder(ctx, f.ID)
 }
 
-// DeleteFolder supprime un dossier, ses sous-dossiers et leurs entrées.
+// DeleteFolder met en corbeille un dossier, ses sous-dossiers et leurs entrées.
 func (s *Store) DeleteFolder(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM folders WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.trashFolder(ctx, id)
 }
 
 // ---------- Entrées ----------
@@ -444,6 +467,14 @@ func (s *Store) validateEntry(ctx context.Context, e *Entry) error {
 	if err := json.Unmarshal(e.Settings, &obj); err != nil {
 		return ErrInvalid{"paramètres avancés invalides (objet JSON attendu)"}
 	}
+	settings, err := normalizeOrganization(e.Settings, false)
+	if err != nil {
+		return err
+	}
+	if settings, err = normalizeWake(settings); err != nil {
+		return err
+	}
+	e.Settings = settings
 	if e.FolderID != nil && *e.FolderID == "" {
 		e.FolderID = nil
 	}
@@ -486,27 +517,21 @@ func (s *Store) SaveEntry(ctx context.Context, e Entry) (Entry, error) {
 		}
 		return s.GetEntry(ctx, e.ID)
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE entries SET folder_id = ?, name = ?, kind = ?, host = ?, port = ?, url = ?, username = ?, credential_id = ?, settings = ?, notes = ?, favorite = ?, updated_at = ? WHERE id = ?`,
-		nullable(e.FolderID), e.Name, e.Kind, e.Host, e.Port, e.URL, e.Username, nullable(e.CredentialID), string(e.Settings), e.Notes, fav, t, e.ID)
+	err := s.tracked(ctx, ItemEntry, e.ID, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `UPDATE entries SET folder_id = ?, name = ?, kind = ?, host = ?, port = ?, url = ?, username = ?, credential_id = ?, settings = ?, notes = ?, favorite = ?, updated_at = ? WHERE id = ?`,
+			nullable(e.FolderID), e.Name, e.Kind, e.Host, e.Port, e.URL, e.Username, nullable(e.CredentialID), string(e.Settings), e.Notes, fav, t, e.ID)
+		return err
+	})
 	if err != nil {
 		return e, err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return e, ErrNotFound
 	}
 	return s.GetEntry(ctx, e.ID)
 }
 
-// DeleteEntry supprime une entrée.
+// DeleteEntry met une entrée en corbeille ; synchronisée, elle ne sera pas
+// recréée par la synchronisation suivante.
 func (s *Store) DeleteEntry(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM entries WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.trashEntry(ctx, id)
 }
 
 // ---------- Identifiants ----------
@@ -579,16 +604,9 @@ func (s *Store) SaveCredential(ctx context.Context, c Credential) (Credential, e
 	return s.GetCredential(ctx, c.ID)
 }
 
-// DeleteCredential supprime un identifiant (les entrées qui l'utilisent sont détachées).
+// DeleteCredential met un identifiant en corbeille (les entrées qui l'utilisent sont détachées).
 func (s *Store) DeleteCredential(ctx context.Context, id string) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM credentials WHERE id = ?`, id)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return s.trashCredential(ctx, id)
 }
 
 // CountEntriesUsingCredential compte les entrées liées à un identifiant.

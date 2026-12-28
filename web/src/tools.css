@@ -1,0 +1,23 @@
+/* Générateur de mots de passe, outils réseau, historique des identifiants. */
+.passgen { display: flex; flex-direction: column; gap: 12px; }
+.passgen .notes-mode, .passgen .field { margin: 0; }
+.passgen-result { display: block; min-height: 48px; padding: 12px; font-size: 15px; background: var(--bg-input); border: 1px solid var(--border); border-radius: 4px; overflow-wrap: anywhere; user-select: all; }
+.passgen-strength { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.passgen-strength > span { width: 34px; height: 6px; border-radius: 3px; background: var(--border); }
+.passgen-strength > span:nth-child(4) { margin-right: 6px; }
+.passgen-strength[data-level="0"] > .on { background: #f85149; }
+.passgen-strength[data-level="1"] > .on { background: #d29922; }
+.passgen-strength[data-level="2"] > .on, .passgen-strength[data-level="3"] > .on { background: #3fb950; }
+.passgen-checks { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+.passgen .check { margin: 0; }
+.tool-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
+.tool-table th { text-align: left; font-weight: 500; color: var(--text-muted); border-bottom: 1px solid var(--border); padding: 5px 8px; }
+.tool-table td { padding: 5px 8px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.port-open { color: #3fb950; }
+.port-closed { color: #f85149; }
+.port-silent { color: #d29922; }
+.history-intro { margin-top: 0; }
+.history-version { padding: 10px 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 4px; }
+.history-version header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 6px; }
+.history-secret { display: grid; grid-template-columns: 170px 1fr auto auto; gap: 6px; align-items: center; padding: 3px 0; }
+.history-secret .mono { overflow-wrap: anywhere; white-space: pre-wrap; max-height: 160px; overflow: auto; }

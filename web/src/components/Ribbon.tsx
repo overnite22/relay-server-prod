@@ -41,7 +41,8 @@ export function Ribbon({ tabs }: { tabs: RibbonTab[] }) {
           </button>
         ))}
       </div>
-      <div className="ribbon-body">
+      {/* Écran étroit : la molette fait défiler les groupes. */}
+      <div className="ribbon-body" onWheel={(e) => { e.currentTarget.scrollLeft += e.deltaX || e.deltaY; }}>
         {tab.groups.map((g) => {
           const large = g.actions.filter((a) => a.large);
           const small = g.actions.filter((a) => !a.large);

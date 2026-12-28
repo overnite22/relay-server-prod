@@ -51,3 +51,27 @@ func TestCommandWorkflow(t *testing.T) {
 		t.Fatalf("delete: %d", code)
 	}
 }
+
+func TestSnippetFields(t *testing.T) {
+	e := newEnv(t, "")
+	var c store.SavedCommand
+	full := map[string]any{"name": "Redémarrer", "command": "systemctl restart {?Service}", "sudo": false,
+		"description": "Sur {name}", "category": "Services", "enter": true, "shortcut": "ctrl+shift+r"}
+	if code := e.do("POST", "/api/commands/saved", full, &c); code != http.StatusOK || c.Category != "Services" || !c.Enter || c.Shortcut != "ctrl+shift+r" {
+		t.Fatalf("création : %d %+v", code, c)
+	}
+	// Client antérieur (exécution en masse) : les champs des extraits sont conservés.
+	path := "/api/commands/saved/" + c.ID
+	if code := e.do("PUT", path, map[string]any{"name": "Relancer", "command": "true", "sudo": true}, &c); code != http.StatusOK || c.Description != "Sur {name}" || !c.Enter || !c.Sudo {
+		t.Fatalf("mise à jour partielle : %d %+v", code, c)
+	}
+	if code := e.do("PUT", path, map[string]any{"name": "Relancer", "command": "true", "sudo": false, "category": "", "enter": false, "shortcut": ""}, &c); code != http.StatusOK || c.Category != "" || c.Enter || c.Shortcut != "" {
+		t.Fatalf("effacement : %d %+v", code, c)
+	}
+	if code := e.do("PUT", path, map[string]any{"name": "Relancer", "command": "true", "shortcut": "ctrl+k"}, nil); code != http.StatusBadRequest {
+		t.Fatalf("raccourci invalide : %d", code)
+	}
+	if code := e.do("PUT", "/api/commands/saved/absent", map[string]any{"name": "x", "command": "x"}, nil); code != http.StatusNotFound {
+		t.Fatalf("absent : %d", code)
+	}
+}

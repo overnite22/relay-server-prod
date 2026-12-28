@@ -63,7 +63,7 @@ export function DevicesDialog({ onClose, onToast }: { onClose: () => void; onToa
       <form className="devices-add" onSubmit={create}>
         <label className="field">
           <span>Nouvel appareil</span>
-          <input placeholder="iPhone de Josselin" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
+          <input placeholder="Mon iPhone" value={name} onChange={(e) => setName(e.target.value)} maxLength={80} />
         </label>
         <button className="btn primary" type="submit" disabled={!name.trim() || busy}>
           <Plus size={14} /> Appairer

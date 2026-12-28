@@ -12,7 +12,8 @@ type Workspace struct {
 }
 
 func (s *Store) ListWorkspaces(ctx context.Context, user string) ([]Workspace, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT id, name, entry_ids FROM workspaces WHERE user = ? ORDER BY name COLLATE NOCASE", user)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, (SELECT json_group_array(value) FROM (SELECT value FROM json_each(entry_ids) WHERE value IN (SELECT id FROM entries) ORDER BY key))
+		FROM workspaces WHERE user = ? ORDER BY name COLLATE NOCASE`, user)
 	if err != nil {
 		return nil, err
 	}

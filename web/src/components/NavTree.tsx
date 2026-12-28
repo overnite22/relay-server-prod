@@ -1,6 +1,8 @@
 import { ChevronDown, ChevronRight, Database, Star } from "lucide-react";
 import { useMemo, useState } from "react";
-import { endpoint, FolderIcon, KindIcon } from "../kinds";
+import { endpoint } from "../kinds";
+import { matchEntry, type SearchFilters } from "../organize";
+import { EntryGlyph, FolderGlyph } from "./Organize";
 import { ConnectionIndicator } from "./ConnectionIndicator";
 import type { ConnectionTest, Entry, Folder, Selection, Tree } from "../types";
 
@@ -11,6 +13,7 @@ interface Props {
   selection: Selection;
   expanded: Set<string>;
   search: string;
+  filters: SearchFilters;
   mode: "nav" | "fav" | "recent";
   recent: string[];
   onSelect: (s: Selection) => void;
@@ -112,7 +115,7 @@ export function NavTree(p: Props) {
         title={endpoint(e)}
         {...dragProps({ type: "entry", id: e.id })}
       >
-        <KindIcon kind={e.kind} />
+        <EntryGlyph entry={e} />
         <span className="tree-label">{e.name}</span>
         {showPath && <span className="tree-sub">{endpoint(e)}</span>}
         {e.favorite && p.mode === "nav" && <Star size={12} className="tree-fav" />}
@@ -151,7 +154,7 @@ export function NavTree(p: Props) {
           >
             {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
           </span>
-          <FolderIcon open={open} />
+          <FolderGlyph folder={f} open={open} />
           <span className="tree-label">{f.name}</span>
           <span className="tree-count">{count}</span>
         </div>,
@@ -170,10 +173,8 @@ export function NavTree(p: Props) {
 
   const q = p.search.trim().toLowerCase();
   let body: React.ReactNode;
-  if (q) {
-    const hits = p.tree.entries.filter((e) =>
-      [e.name, e.host, e.url, e.username, e.notes].some((v) => v?.toLowerCase().includes(q)),
-    );
+  if (q || p.filters.tag || p.filters.kind) {
+    const hits = p.tree.entries.filter((e) => matchEntry(e, q, p.filters));
     body = hits.length ? hits.map((e) => entryRow(e, 0, true)) : <div className="tree-empty">Aucun résultat</div>;
   } else if (p.mode === "fav") {
     const favs = p.tree.entries.filter((e) => e.favorite);

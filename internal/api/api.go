@@ -57,6 +57,8 @@ type Server struct {
 	log         *slog.Logger
 	runs        runRegistry
 	diagnostics diagnosticCache
+	// credentialMu : lecture puis écriture d'un identifiant et de son historique.
+	credentialMu sync.Mutex
 }
 
 // New construit le serveur.
@@ -94,6 +96,7 @@ func (s *Server) Handler() http.Handler {
 		r.Route("/api", func(r chi.Router) {
 			r.Use(s.csrf)
 			r.Use(s.deviceUsage)
+			r.Use(withActor)
 			s.deviceRoutes(r)
 			r.Get("/users", s.listLocalUsers)
 			r.Post("/users", s.createLocalUser)
@@ -136,6 +139,9 @@ func (s *Server) Handler() http.Handler {
 			r.Delete("/recordings/{id}", s.deleteRecording)
 			s.integrationRoutes(r)
 			s.commandRoutes(r)
+			s.trashRoutes(r)
+			s.toolRoutes(r)
+			s.credentialHistoryRoutes(r)
 		})
 		if s.opt.Static != nil && !s.localMode() {
 			r.Handle("/*", s.opt.Static)
@@ -226,7 +232,7 @@ func (s *Server) audit(r *http.Request, action, target, detail string) {
 // ---------- Utilisateur / arbre ----------
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"user": auth.User(r.Context()), "version": Version, "canManageBackups": s.canManageBackups(r), "localAuth": s.localMode(), "isAdmin": s.localAdministrator(r)})
+	writeJSON(w, http.StatusOK, map[string]any{"user": auth.User(r.Context()), "version": Version, "canManageBackups": s.canManageBackups(r), "localAuth": s.localMode(), "isAdmin": s.localAdministrator(r), "admin": s.canManageBackups(r), "features": features})
 }
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
@@ -247,14 +253,15 @@ func (s *Server) tree(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) saveFolder(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name     string  `json:"name"`
-		ParentID *string `json:"parentId"`
+		Name     string          `json:"name"`
+		ParentID *string         `json:"parentId"`
+		Settings json.RawMessage `json:"settings"` // absent : réglages conservés
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	f := store.Folder{ID: chi.URLParam(r, "id"), Name: in.Name, ParentID: in.ParentID}
+	f := store.Folder{ID: chi.URLParam(r, "id"), Name: in.Name, ParentID: in.ParentID, Settings: in.Settings}
 	created := f.ID == ""
 	f, err := s.opt.Store.SaveFolder(r.Context(), f)
 	if err != nil {
@@ -270,12 +277,11 @@ func (s *Server) saveFolder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteFolder(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	if err := s.opt.Store.DeleteFolder(r.Context(), id); err != nil {
+	if err := s.opt.Store.DeleteFolder(r.Context(), chi.URLParam(r, "id")); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.audit(r, "folder.delete", id, "")
+	s.auditTrashed(r, "folder.delete")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -330,21 +336,11 @@ func (s *Server) saveEntry(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteEntry(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	e, err := s.opt.Store.GetEntry(r.Context(), id)
-	if err != nil {
+	if err := s.opt.Store.DeleteEntry(r.Context(), chi.URLParam(r, "id")); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.opt.Store.DeleteEntry(r.Context(), id); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	// Une entrée synchronisée supprimée à la main ne doit pas revenir.
-	if e.SourceID != nil {
-		_ = s.opt.Store.ExcludeFromSync(r.Context(), *e.SourceID, e.ExternalID)
-	}
-	s.audit(r, "entry.delete", e.Name, e.Kind)
+	s.auditTrashed(r, "entry.delete")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -379,6 +375,8 @@ func (s *Server) saveCredential(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := chi.URLParam(r, "id")
+	s.credentialMu.Lock()
+	defer s.credentialMu.Unlock()
 	var c store.Credential
 	created := id == ""
 	if created {
@@ -390,6 +388,7 @@ func (s *Server) saveCredential(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	old := c
 	c.Name, c.Username, c.Domain, c.Notes = in.Name, in.Username, in.Domain, in.Notes
 	if in.TOTP != nil && strings.TrimSpace(*in.TOTP) != "" {
 		if _, err := totp.Parse(*in.TOTP); err != nil {
@@ -426,7 +425,15 @@ func (s *Server) saveCredential(w http.ResponseWriter, r *http.Request) {
 		}
 		*f.dst = sealed
 	}
-	c, err := s.opt.Store.SaveCredential(r.Context(), c)
+	var err error
+	if created {
+		c, err = s.opt.Store.SaveCredential(r.Context(), c)
+	} else {
+		var previous *store.CredentialVersion
+		if previous, err = s.previousVersion(old, c, auth.User(r.Context())); err == nil {
+			c, err = s.opt.Store.UpdateCredential(r.Context(), c, previous, "")
+		}
+	}
 	if err != nil {
 		s.fail(w, r, err)
 		return
@@ -440,17 +447,11 @@ func (s *Server) saveCredential(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) deleteCredential(w http.ResponseWriter, r *http.Request) {
-	id := chi.URLParam(r, "id")
-	c, err := s.opt.Store.GetCredential(r.Context(), id)
-	if err != nil {
+	if err := s.opt.Store.DeleteCredential(r.Context(), chi.URLParam(r, "id")); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	if err := s.opt.Store.DeleteCredential(r.Context(), id); err != nil {
-		s.fail(w, r, err)
-		return
-	}
-	s.audit(r, "credential.delete", c.Name, "")
+	s.auditTrashed(r, "credential.delete")
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -539,6 +540,42 @@ type sessionOptions struct {
 	Record   bool   `json:"record"`
 	// Native : console Proxmox relayée par guacd (applications), au lieu de noVNC.
 	Native bool `json:"native"`
+	// Credentials : identifiants saisis à l'ouverture (jamais stockés ni journalisés).
+	Credentials *promptedCredentials `json:"credentials"`
+}
+
+// promptedCredentials sont les identifiants ponctuels d'une ouverture de session.
+type promptedCredentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+	Domain   string `json:"domain"`
+}
+
+// validate refuse les valeurs trop longues ou porteuses de caractères de contrôle
+// (injection dans les paramètres guacd).
+func (c promptedCredentials) validate() error {
+	bad := func(v string, max int) bool {
+		if len(v) > max {
+			return true
+		}
+		return strings.ContainsFunc(v, func(r rune) bool { return r < 0x20 || r == 0x7f })
+	}
+	if bad(c.Username, 256) || bad(c.Domain, 256) || bad(c.Password, 1024) {
+		return store.ErrInvalid{Msg: "identifiants saisis invalides"}
+	}
+	if c.Username == "" && c.Password == "" {
+		return store.ErrInvalid{Msg: "identifiants saisis vides"}
+	}
+	return nil
+}
+
+// apply remplace les identifiants de l'entrée par ceux saisis à l'ouverture.
+func (c promptedCredentials) apply(sec *secrets) {
+	if c.Username != "" {
+		sec.username = c.Username
+	}
+	sec.password, sec.domain = c.Password, c.Domain
+	sec.privateKey, sec.passphrase = "", ""
 }
 
 func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
@@ -556,6 +593,16 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, store.ErrInvalid{Msg: "une entrée web s'ouvre dans le navigateur"})
 		return
 	}
+	if in.Credentials != nil {
+		if e.Kind == store.KindPVE {
+			s.fail(w, r, store.ErrInvalid{Msg: "identifiants saisis indisponibles pour une console Proxmox"})
+			return
+		}
+		if err := in.Credentials.validate(); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
 	if e.Kind == store.KindPVE && in.Native {
 		s.connectPVENative(w, r, e, in)
 		return
@@ -572,6 +619,9 @@ func (s *Server) connect(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if in.Credentials != nil {
+		in.Credentials.apply(&sec)
 	}
 	s.prepareGuacSession(w, r, e, sec, in)
 }
@@ -621,7 +671,7 @@ func (s *Server) prepareGuacSession(w http.ResponseWriter, r *http.Request, e st
 		s.fail(w, r, store.ErrInvalid{Msg: "paramètres avancés invalides pour ce type d'entrée"})
 		return
 	}
-	tok := s.tokens.put(pendingSession{cfg: cfg, user: auth.User(r.Context()), entryID: e.ID, name: e.Name, record: in.Record})
+	tok := s.tokens.put(pendingSession{cfg: cfg, user: auth.User(r.Context()), entryID: e.ID, name: e.Name, record: in.Record, prompted: in.Credentials != nil})
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]string{"token": tok, "protocol": e.Kind})
 }
@@ -699,7 +749,11 @@ func (s *Server) tunnel(w http.ResponseWriter, r *http.Request) {
 		defer capture.discard()
 		recording = capture.recording
 	}
-	_ = s.opt.Store.Audit(context.Background(), user, "session.open", p.name, connID)
+	openDetail := connID
+	if p.prompted {
+		openDetail += " · identifiants saisis à l'ouverture"
+	}
+	_ = s.opt.Store.Audit(context.Background(), user, "session.open", p.name, openDetail)
 	err = guac.Relay(ctx, ws, conn, br, connID, recording)
 	if capture != nil {
 		if saveErr := capture.finish(); saveErr != nil {

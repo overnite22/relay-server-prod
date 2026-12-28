@@ -206,3 +206,105 @@ func TestApplySkipsExcluded(t *testing.T) {
 		t.Fatalf("entrée réautorisée non recréée : %+v", res)
 	}
 }
+
+func TestApplyRespectsTrash(t *testing.T) {
+	ctx := store.WithActor(context.Background(), "alice@example.com")
+	st := open(t)
+	src, _ := st.SaveSource(ctx, store.Source{ID: store.NewID(), Kind: store.SourceNetBox, Name: "NB", URL: "https://netbox.example.com"})
+	one := Item{ExternalID: "vm/1", Name: "srv-lab-01", Kind: store.KindSSH, Host: "203.0.113.1", Port: 22, Folder: []string{"VM"}}
+	two := Item{ExternalID: "vm/2", Name: "srv-lab-02", Kind: store.KindSSH, Host: "203.0.113.2", Port: 22, Folder: []string{"VM"}}
+	apply := func(items ...Item) Result {
+		t.Helper()
+		src, _ = st.GetSource(ctx, src.ID)
+		res, err := Apply(ctx, st, src, Options{}, Plan{Items: items})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	entry := func(ext string) (store.Entry, bool) {
+		es, _ := st.ListSourceEntries(ctx, src.ID)
+		for _, e := range es {
+			if e.ExternalID == ext {
+				return e, true
+			}
+		}
+		return store.Entry{}, false
+	}
+	trash := func() []store.TrashItem {
+		items, err := st.ListTrash(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	apply(one, two)
+	// Mise en corbeille par l'utilisateur : non recréée, restaurée elle est mise à jour.
+	e, _ := entry("vm/1")
+	if err := st.DeleteEntry(ctx, e.ID); err != nil {
+		t.Fatal(err)
+	}
+	if res := apply(one, two); res.Created != 0 || len(trash()) != 1 {
+		t.Fatalf("recréée malgré la corbeille : %+v", res)
+	}
+	if _, err := st.RestoreTrash(ctx, trash()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	one.Host = "203.0.113.11"
+	if res := apply(one, two); res.Created != 0 || res.Updated != 1 || res.Deleted != 0 {
+		t.Fatalf("synchronisation non reprise : %+v", res)
+	}
+	if back, _ := entry("vm/1"); back.ID != e.ID || back.Host != "203.0.113.11" {
+		t.Fatalf("entrée restaurée : %+v", back)
+	}
+	// Dossier de la source en corbeille : ni entrées ni dossiers recréés.
+	src, _ = st.GetSource(ctx, src.ID)
+	if err := st.DeleteFolder(ctx, *src.FolderID); err != nil {
+		t.Fatal(err)
+	}
+	if res := apply(one, two); res.Created != 0 {
+		t.Fatalf("contenu recréé : %+v", res)
+	}
+	if fs, _ := st.ListFolders(ctx); len(fs) != 0 {
+		t.Fatalf("dossiers recréés : %+v", fs)
+	}
+	if _, err := st.RestoreTrash(ctx, trash()[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if res := apply(one, two); res.Created+res.Updated+res.Deleted != 0 {
+		t.Fatalf("après restauration du dossier : %+v", res)
+	}
+	// Disparue de la source : en corbeille, puis de retour avec ses notes.
+	e, _ = entry("vm/2")
+	e.Notes = "à garder"
+	if _, err := st.SaveEntry(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if res := apply(one); res.Deleted != 1 || len(trash()) != 1 || !trash()[0].BySync || trash()[0].DeletedBy != "synchronisation NB" {
+		t.Fatalf("retirée par la synchronisation : %+v %+v", res, trash())
+	}
+	if err := st.DeleteFolder(ctx, *e.FolderID); err != nil { // dossier d'origine disparu
+		t.Fatal(err)
+	}
+	if res := apply(one, two); res.Created != 1 {
+		t.Fatalf("réapparue : %+v", res)
+	}
+	if back, _ := entry("vm/2"); back.ID != e.ID || back.Notes != "à garder" || back.FolderID == nil {
+		t.Fatalf("entrée réapparue : %+v", back)
+	}
+	// Restaurée à la main, elle est détachée : la source ne la connaît plus.
+	apply(one)
+	for _, item := range trash() {
+		if item.BySync {
+			if _, err := st.RestoreTrash(ctx, item.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if res := apply(one); res.Deleted != 0 {
+		t.Fatalf("entrée restaurée puis retirée : %+v", res)
+	}
+	if back, err := st.GetEntry(ctx, e.ID); err != nil || back.SourceID != nil {
+		t.Fatalf("entrée restaurée : %+v %v", back, err)
+	}
+}

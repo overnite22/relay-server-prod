@@ -38,20 +38,7 @@ func (s *Store) SetFolderCredentials(ctx context.Context, id string, values map[
 			}
 		}
 	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, "DELETE FROM folder_credentials WHERE folder_id = ?", id); err != nil {
-		return err
-	}
-	for kind, credential := range values {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO folder_credentials (folder_id, kind, credential_id) VALUES (?, ?, ?)", id, kind, nullable(credential)); err != nil {
-			return err
-		}
-	}
-	return tx.Commit()
+	return s.tracked(ctx, ItemFolder, id, func(tx *sql.Tx) error { return replaceFolderCredentials(ctx, tx, id, values) })
 }
 
 // EffectiveCredentialID resolves the closest folder default unless explicitly disabled.

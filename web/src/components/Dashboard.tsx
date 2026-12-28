@@ -3,8 +3,11 @@ import { useEffect, useState } from "react";
 import { canTestConnection, ConnectionIndicator } from "./ConnectionIndicator";
 import { EntryAttachments } from "./EntryAttachments";
 import { MarkdownNotes } from "./MarkdownNotes";
+import { CustomFieldsView, EntryGlyph } from "./Organize";
+import { fieldsOf, tagsOf } from "../organize";
 import { effectiveCredential } from "../credentials";
 import { api } from "../api";
+import { clearClipboardLater } from "../clipboard";
 import { CredentialIcon, endpoint, FolderIcon, KINDS, KindIcon } from "../kinds";
 import type { ConnectionTest, Credential, Entry, Selection, Tree } from "../types";
 
@@ -32,15 +35,7 @@ export async function copyText(text: string, onToast: (m: string) => void, what:
   try {
     await navigator.clipboard.writeText(text);
     onToast(sensitive ? `${what} copié (effacé du presse-papiers dans 30 s)` : `${what} copié`);
-    if (sensitive) {
-      window.setTimeout(async () => {
-        try {
-          if ((await navigator.clipboard.readText()) === text) await navigator.clipboard.writeText("");
-        } catch {
-          /* le navigateur peut refuser la lecture : on laisse tel quel */
-        }
-      }, 30_000);
-    }
+    if (sensitive) clearClipboardLater(text, onToast);
   } catch {
     onToast("Copie refusée par le navigateur (HTTPS requis)");
   }
@@ -101,6 +96,7 @@ function EntryDashboard({ entry, p }: { entry: Entry; p: Props }) {
     ["Nom d'utilisateur", username || <em className="muted">aucun</em>],
     ["Identifiant", cred ? cred.name+(resolved.folder?` (hérité de ${resolved.folder.name})`:"") : <em className="muted">aucun</em>],
     ["Dossier", folderPath || p.vaultName],
+    ...(tagsOf(entry).length ? ([["Étiquettes", <span className="tag-list">{tagsOf(entry).map((t) => <span key={t} className="tag-chip">{t}</span>)}</span>]] as [string, React.ReactNode][]) : []),
     ["Modifiée le", fmtDate(entry.updatedAt)],
     ...(entry.sourceId ? ([["Origine", "Synchronisée automatiquement"]] as [string, string][]) : []),
   ];
@@ -109,7 +105,7 @@ function EntryDashboard({ entry, p }: { entry: Entry; p: Props }) {
     <div className="dash">
       <div className="dash-header" style={{ borderLeftColor: k.color }}>
         <div className="dash-icon" style={{ background: k.color + "22" }}>
-          <KindIcon kind={entry.kind} size={34} />
+          <EntryGlyph entry={entry} size={34} />
         </div>
         <div className="dash-title">
           <h1>{entry.name}</h1>
@@ -188,6 +184,12 @@ function EntryDashboard({ entry, p }: { entry: Entry; p: Props }) {
           )}
         </section>
 
+        {fieldsOf(entry).length > 0 && (
+          <section className="card">
+            <h2>Champs personnalisés</h2>
+            <CustomFieldsView key={entry.id} fields={fieldsOf(entry)} onToast={p.onToast} />
+          </section>
+        )}
         <section className="card wide">
           <div className="documentation-header">
             <h2>Notes</h2>
@@ -268,7 +270,7 @@ function FolderDashboard({ folderId, p }: { folderId: string | null; p: Props })
         ))}
         {entries.map((e) => (
           <button key={e.id} className="tile" onClick={() => p.onSelect({ type: "entry", id: e.id })} onDoubleClick={() => p.onOpen(e)}>
-            <KindIcon kind={e.kind} size={28} />
+            <EntryGlyph entry={e} size={28} />
             <span className="tile-name">{e.name}</span>
             <span className="tile-sub">{endpoint(e)} <ConnectionIndicator entry={e} results={p.connectionStatus} /></span>
           </button>

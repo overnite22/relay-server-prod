@@ -69,7 +69,7 @@ export function DuplicatesDialog({
         g.entries.map((e) => e.id).filter((id) => id !== keepId),
       );
       await onChanged();
-      onToast(`Fusion faite : ${g.entries.length - 1} doublon(s) supprimé(s)`);
+      onToast(`Fusion faite : ${g.entries.length - 1} doublon(s) mis en corbeille`);
       await load();
     } catch (e) {
       onToast((e as Error).message);
@@ -116,7 +116,7 @@ export function DuplicatesDialog({
     >
       <p className="muted" style={{ marginTop: 0 }}>
         Entrées qui visent la même cible (même type, même IP, même port ; les noms DNS sont résolus). Choisissez l'entrée à garder : la fusion lui
-        ajoute l'identifiant, l'utilisateur, les notes et le favori des autres, puis supprime ces dernières. Une entrée synchronisée supprimée ne sera
+        ajoute l'identifiant, l'utilisateur, les notes et le favori des autres, puis met ces dernières en corbeille. Une entrée synchronisée supprimée ne sera
         pas recréée par la synchronisation ; si vous gardez une entrée manuelle, elle devient synchronisée à sa place.
       </p>
       {groups === null && (

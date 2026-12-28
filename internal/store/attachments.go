@@ -74,23 +74,14 @@ func (s *Store) DeleteAttachment(ctx context.Context, entryID, id string) error 
 	return nil
 }
 
-// DeleteMergedEntry moves attachments and removes the old entry in one transaction.
+// DeleteMergedEntry moves attachments and trashes the old entry in one transaction.
 func (s *Store) DeleteMergedEntry(ctx context.Context, oldID, keepID string) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
+	return s.inTx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE entry_attachments SET entry_id = ? WHERE entry_id = ?`, keepID, oldID); err != nil {
+			return err
+		}
+		_, err := trashEntryTx(ctx, tx, oldID)
 		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE entry_attachments SET entry_id = ? WHERE entry_id = ?`, keepID, oldID); err != nil {
-		return err
-	}
-	result, err := tx.ExecContext(ctx, `DELETE FROM entries WHERE id = ?`, oldID)
-	if err != nil {
-		return err
-	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return tx.Commit()
+	})
 }

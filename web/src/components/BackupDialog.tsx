@@ -37,7 +37,7 @@ export function BackupDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title="Sauvegarde et restauration" icon={<HardDrive size={16} />} onClose={busy ? () => {} : onClose} width={640}>
       <p>
-        Archive chiffrée comprenant l’inventaire, le coffre, les notes, les pièces jointes, les sources, les espaces, l’historique et les
+        Archive chiffrée comprenant l’inventaire, le coffre, les notes, les pièces jointes, les sources, les espaces, la corbeille, l’historique et les
         enregistrements.
       </p>
       <label className="field">

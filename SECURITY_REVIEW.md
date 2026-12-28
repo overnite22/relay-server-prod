@@ -29,7 +29,7 @@ permitted to export or restore backups.
   text accumulation avoids repeated copying.
 - The Docker context is an allowlist. Runtime data, transfer files and private exports
   cannot be included by a broad source-copy instruction.
-- Go was upgraded to 1.27.4 to address a reachable net/http advisory. Cryptography
+- Go was upgraded to 1.27.5 to address reachable net/http and encoding/json advisories. Cryptography
   dependencies were updated. Release actions are pinned to commit SHAs.
 
 ## Local authentication added before publication

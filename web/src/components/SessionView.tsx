@@ -3,6 +3,7 @@ import { CircleDot, ClipboardPaste, Expand, FolderOpen, Keyboard, Loader2, Plug,
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { KindIcon } from "../kinds";
+import { registerSsh } from "../sshSessions";
 import type { SessionTab } from "../types";
 import { ackEachBlob, FileBrowser } from "./FileBrowser";
 
@@ -130,6 +131,7 @@ export function SessionView({ tab, active, onToast, onReconnect }: { tab: Sessio
           record: tab.record,
           timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
           locale: navigator.language,
+          credentials: tab.prompted,
         });
     prepared
       .then(({ token }) => {
@@ -171,6 +173,26 @@ export function SessionView({ tab, active, onToast, onReconnect }: { tab: Sessio
   useEffect(() => {
     if (active && state === "connected") hostRef.current?.focus();
   }, [active, state]);
+
+  // Extraits de commandes : frappe dans le terminal (guacd ne gère pas le collage encadré).
+  useEffect(() => {
+    if (tab.kind !== "ssh" || state !== "connected") return;
+    return registerSsh({
+      key: tab.key,
+      name: tab.name,
+      focus: () => hostRef.current?.focus(),
+      type: (keysyms) => {
+        const c = clientRef.current;
+        if (!c) return;
+        // Ctrl, Maj ou Alt du raccourci encore enfoncés : relâchés côté serveur.
+        for (let k = 0xffe1; k <= 0xffee; k++) c.sendKeyEvent(0, k);
+        for (const k of keysyms) {
+          c.sendKeyEvent(1, k);
+          c.sendKeyEvent(0, k);
+        }
+      },
+    });
+  }, [tab.key, tab.kind, tab.name, state]);
 
   const sendKeys = (keys: number[]) => {
     const c = clientRef.current;

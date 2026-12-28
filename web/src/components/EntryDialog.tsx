@@ -1,4 +1,6 @@
-import { FileText, KeyRound, Settings2, SlidersHorizontal } from "lucide-react";
+import { FileText, KeyRound, Network, Settings2, SlidersHorizontal, Tags } from "lucide-react";
+import { allTags, fieldsOf, tagsOf } from "../organize";
+import { CustomFieldsEditor, IconColorPicker, TagInput } from "./Organize";
 import { useState } from "react";
 import { CredentialIcon, KINDS, KindIcon } from "../kinds";
 import type { Credential, EntryInput, Kind, Tree } from "../types";
@@ -6,6 +8,7 @@ import { inheritedCredential } from "../credentials";
 import { pathOf } from "./Dashboard";
 import { MarkdownNotes } from "./MarkdownNotes";
 import { Modal } from "./Modal";
+import { WakeSettings } from "./NetTools";
 
 /** Choix du type lors de la création, façon « Ajouter une entrée ». */
 export function KindPicker({ onPick, onClose }: { onPick: (k: Kind) => void; onClose: () => void }) {
@@ -27,7 +30,7 @@ export function KindPicker({ onPick, onClose }: { onPick: (k: Kind) => void; onC
   );
 }
 
-type Section = "general" | "connection" | "credentials" | "notes";
+type Section = "general" | "connection" | "credentials" | "network" | "organize" | "notes";
 
 interface Props {
   initial: EntryInput;
@@ -93,6 +96,8 @@ export function EntryDialog(p: Props) {
     { id: "general", label: "Général", Icon: Settings2 },
     ...(e.kind !== "web" && e.kind !== "pve" ? [{ id: "connection" as Section, label: `Paramètres ${k.label}`, Icon: SlidersHorizontal }] : []),
     { id: "credentials", label: "Identifiants", Icon: KeyRound },
+    ...(e.kind !== "pve" ? [{ id: "network" as Section, label: "Réseau", Icon: Network }] : []),
+    { id: "organize", label: "Organisation", Icon: Tags },
     { id: "notes", label: "Notes", Icon: FileText },
   ];
 
@@ -468,6 +473,37 @@ export function EntryDialog(p: Props) {
                 Les mots de passe, clés et codes TOTP sont stockés chiffrés dans le coffre et ne sont jamais envoyés au navigateur
                 pour ouvrir une session : c'est le serveur Relay qui s'authentifie.
               </p>
+              {e.kind !== "web" && e.kind !== "pve" && (
+                <label className="check">
+                  <input type="checkbox" checked={st.promptCredentials === true} onChange={(ev) => setS("promptCredentials", ev.target.checked || undefined)} />
+                  Demander l'utilisateur et le mot de passe à l'ouverture
+                </label>
+              )}
+            </>
+          )}
+
+          {section === "network" && <WakeSettings entry={e} onChange={setSs} />}
+
+          {section === "organize" && (
+            <>
+              <h3>Organisation</h3>
+              <div className="field">
+                <span>Étiquettes</span>
+                <TagInput value={tagsOf(e)} suggestions={allTags(p.tree.entries)} onChange={(v) => setS("tags", v.length ? v : undefined)} />
+              </div>
+              <div className="field">
+                <span>Icône et couleur</span>
+                <IconColorPicker
+                  icon={typeof st.icon === "string" ? st.icon : ""}
+                  color={typeof st.color === "string" ? st.color : ""}
+                  fallback={<KindIcon kind={e.kind} />}
+                  onChange={(icon, color) => setSs({ icon: icon || undefined, color: color || undefined })}
+                />
+              </div>
+              <div className="field">
+                <span>Champs personnalisés</span>
+                <CustomFieldsEditor value={fieldsOf(e)} onChange={(v) => setS("customFields", v.length ? v : undefined)} />
+              </div>
             </>
           )}
 

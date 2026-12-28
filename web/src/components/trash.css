@@ -1,0 +1,22 @@
+.trash-body { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.trash-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; flex-wrap: wrap; }
+.trash-tools form { display: flex; align-items: center; gap: 8px; }
+.trash-tools input { background: var(--bg-input); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 5px 8px; font: inherit; }
+.trash-tools > input { width: 260px; }
+.trash-tools input[type="number"] { width: 74px; }
+.trash-table { overflow: auto; min-height: 0; flex: 1; }
+.trash-table table { width: 100%; border-collapse: collapse; }
+.trash-table th { position: sticky; top: 0; background: var(--bg-elev); text-align: left; padding: 6px 8px; color: var(--text-muted); font-weight: 500; border-bottom: 1px solid var(--border); }
+.trash-table td { padding: 5px 8px; border-bottom: 1px solid var(--border-soft); vertical-align: top; }
+.trash-table .badge { margin-left: 6px; }
+.trash-name { display: inline-flex; align-items: center; gap: 6px; }
+.trash-actions { text-align: right; }
+.trash-actions .btn { margin-left: 6px; }
+.versions { display: flex; gap: 12px; height: 100%; min-height: 0; }
+.versions-list { list-style: none; margin: 0; padding: 0; width: 280px; flex: none; overflow: auto; border-right: 1px solid var(--border); }
+.versions-list button { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 7px 10px; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--border-soft); color: var(--text); font: inherit; cursor: pointer; }
+.versions-list button:hover { background: var(--bg-hover); }
+.versions-list button.on { background: var(--selection); }
+.version-value { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 300px; }
+.trash-table tr.changed td:first-child { font-weight: 600; }
+.trash-table tr.changed td:nth-child(2) { color: var(--warn); }

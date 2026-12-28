@@ -7,9 +7,19 @@ import { Modal } from "./Modal";
 const LABELS: Record<string, string> = {
   "session.open": "Ouverture de session",
   "session.close": "Fin de session",
+  "trash.restore": "Restauré de la corbeille",
+  "trash.delete": "Supprimé définitivement",
+  "trash.empty": "Corbeille vidée",
+  "trash.purge": "Purge de la corbeille",
+  "trash.settings": "Réglage de la corbeille",
+  "entry.restore-version": "Version d'entrée restaurée",
+  "folder.restore-version": "Version de dossier restaurée",
   "entry.create": "Entrée créée",
   "entry.update": "Entrée modifiée",
   "entry.delete": "Entrée supprimée",
+  "entry.wake": "Réveil (Wake-on-LAN)",
+  "tools.dns": "Outil réseau : DNS",
+  "tools.ports": "Outil réseau : ports",
   "folder.create": "Dossier créé",
   "folder.update": "Dossier modifié",
   "folder.delete": "Dossier supprimé",
@@ -17,6 +27,9 @@ const LABELS: Record<string, string> = {
   "credential.update": "Identifiant modifié",
   "credential.delete": "Identifiant supprimé",
   "credential.reveal": "Secret affiché / copié",
+  "credential.history.reveal": "Ancien secret affiché / copié",
+  "credential.history.restore": "Ancienne version restaurée",
+  "credential.history.purge": "Historique d'identifiant effacé",
   "credential.totp": "Code TOTP affiché",
   "source.create": "Source ajoutée",
   "source.update": "Source modifiée",
@@ -65,7 +78,7 @@ export function AuditDialog({ onClose }: { onClose: () => void }) {
           </thead>
           <tbody>
             {rows.map((e) => (
-              <tr key={e.id} className={e.action.startsWith("credential.reveal") ? "warn" : ""}>
+              <tr key={e.id} className={/^credential\.(history\.)?reveal/.test(e.action) ? "warn" : ""}>
                 <td className="nowrap">{new Date(e.at).toLocaleString("fr-FR")}</td>
                 <td>{e.user}</td>
                 <td>{LABELS[e.action] ?? e.action}</td>

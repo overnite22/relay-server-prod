@@ -15,6 +15,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/overnite22/relay-public/internal/auth"
+	"github.com/overnite22/relay-public/internal/imports"
 	"github.com/overnite22/relay-public/internal/netbox"
 	"github.com/overnite22/relay-public/internal/proxmox"
 	"github.com/overnite22/relay-public/internal/rdmimport"
@@ -29,8 +30,9 @@ func (s *Server) integrationRoutes(r chi.Router) {
 	r.Delete("/sources/{id}", s.deleteSource)
 	r.Post("/sources/{id}/test", s.testSource)
 	r.Post("/sources/{id}/sync", s.syncSourceNow)
-	r.Post("/import/rdm/preview", s.importPreview)
-	r.Post("/import/rdm/apply", s.importApply)
+	r.Post("/import/{format}/preview", s.importPreview)
+	r.Post("/import/{format}/apply", s.importApply)
+	r.Post("/export", s.exportInventory)
 	r.Get("/vnc-tunnel", s.vncTunnel)
 	r.Get("/duplicates", s.listDuplicates)
 	r.Post("/entries/{id}/merge", s.mergeEntries)
@@ -229,6 +231,7 @@ func (s *Server) syncSourceNow(w http.ResponseWriter, r *http.Request) {
 
 // Scheduler lance les synchronisations périodiques jusqu'à l'annulation de ctx.
 func (s *Server) Scheduler(ctx context.Context) {
+	go s.purgeTrash(ctx)
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
 	for {
@@ -270,7 +273,21 @@ func readImport(r *http.Request) (rdmimport.Plan, error) {
 	if len(body) > maxImport {
 		return rdmimport.Plan{}, store.ErrInvalid{Msg: "fichier trop volumineux (32 Mo maximum)"}
 	}
-	p, err := rdmimport.Parse(strings.NewReader(string(body)))
+	format := chi.URLParam(r, "format")
+	if _, ok := imports.Formats[format]; !ok {
+		return rdmimport.Plan{}, store.ErrInvalid{Msg: "format d'import inconnu"}
+	}
+	q := r.URL.Query()
+	opt := imports.Options{
+		// Le mot de passe maître passe par un en-tête : jamais dans l'URL (journaux).
+		Password: r.Header.Get("X-Relay-Import-Password"), Separator: q.Get("sep"), Header: q.Get("header"),
+		LinkEntries: q.Get("link") == "1",
+	}
+	if q.Has("map") {
+		opt.Mapping = strings.Split(q.Get("map"), ",")
+	}
+	p, err := imports.Parse(format, body, opt)
+	clear(body) // le fichier importé n'est jamais conservé
 	if err != nil {
 		return p, store.ErrInvalid{Msg: err.Error()}
 	}
@@ -292,8 +309,11 @@ func (s *Server) importApply(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	root := r.URL.Query().Get("folder")
 	q := r.URL.Query()
+	root := q.Get("folder")
+	if strings.TrimSpace(root) == "" {
+		root = "Import " + imports.Formats[p.Format]
+	}
 	res, err := rdmimport.Apply(r.Context(), s.opt.Store, p, root, rdmimport.Defaults{SSH: q.Get("sshDefault"), RDP: q.Get("rdpDefault")}, func(id, field, v string) (string, error) {
 		return s.opt.Vault.Seal(v, aad(id, field))
 	})
@@ -301,7 +321,7 @@ func (s *Server) importApply(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	s.audit(r, "import.rdm", root, fmt.Sprintf("%d entrée(s), %d identifiant(s), %d dossier(s)", res.Entries, res.Credentials, res.Folders))
+	s.audit(r, "import."+p.Format, root, fmt.Sprintf("import %s : %d entrée(s), %d identifiant(s), %d dossier(s)", p.Format, res.Entries, res.Credentials, res.Folders))
 	writeJSON(w, http.StatusOK, res)
 }
 

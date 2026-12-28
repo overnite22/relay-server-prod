@@ -1,4 +1,4 @@
-import type { Attachment, AuditEvent, CommandRun, ConnectionTest, Credential, CredentialInput, Entry, EntryInput, Folder, ImportPlan, QuickTarget, Recording, SavedCommand, Source, SourceInput, Tree, Workspace } from "./types";
+import type { Attachment, AuditEvent, CommandRun, ConnectionTest, Credential, CredentialInput, Entry, EntryInput, Folder, ImportPlan, PromptedCredentials, QuickTarget, Recording, SavedCommand, Source, SourceInput, Tree, Workspace } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -8,7 +8,7 @@ export class ApiError extends Error {
   }
 }
 
-async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+export async function req<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { "X-Relay": "1" };
   if (body !== undefined) headers["Content-Type"] = "application/json";
   const resp = await fetch(path, {
@@ -35,10 +35,10 @@ async function req<T>(method: string, path: string, body?: unknown, signal?: Abo
 }
 
 export const api = {
-  me: () => req<{ user: string; version: string; canManageBackups: boolean; localAuth:boolean; isAdmin:boolean }>("GET", "/api/me"),
+  me: () => req<{ user: string; version: string; canManageBackups: boolean; localAuth:boolean; isAdmin:boolean; admin?: boolean }>("GET", "/api/me"),
   tree: () => req<Tree>("GET", "/api/tree"),
 
-  saveFolder: (f: { name: string; parentId: string | null }, id?: string) =>
+  saveFolder: (f: { name: string; parentId: string | null; settings?: Record<string, unknown> }, id?: string) =>
     id ? req<Folder>("PUT", `/api/folders/${id}`, f) : req<Folder>("POST", "/api/folders", f),
   folderCredentials: (id: string, credentials: Partial<Record<string,string|null>>) => req<void>("PUT", `/api/folders/${encodeURIComponent(id)}/credentials`, {credentials}),
   deleteFolder: (id: string) => req<void>("DELETE", `/api/folders/${id}`),
@@ -46,7 +46,7 @@ export const api = {
   saveEntry: (e: EntryInput, id?: string) =>
     id ? req<Entry>("PUT", `/api/entries/${id}`, e) : req<Entry>("POST", "/api/entries", e),
   deleteEntry: (id: string) => req<void>("DELETE", `/api/entries/${id}`),
-  connect: (id: string, size: { width: number; height: number; dpi: number; timezone: string; locale?: string; record?: boolean }) =>
+  connect: (id: string, size: { width: number; height: number; dpi: number; timezone: string; locale?: string; record?: boolean; credentials?: PromptedCredentials }) =>
     req<{ token: string; protocol: string; password?: string }>("POST", `/api/entries/${id}/connect`, size),
 
   connectionStatus: (signal: AbortSignal) => req<Record<string, ConnectionTest>>("GET", "/api/connection-status", undefined, signal),
@@ -88,14 +88,56 @@ async function rawPost<T>(path: string, body: Blob | string, contentType = "appl
   return data as T;
 }
 
+export type ImportFormat = "rdm" | "mremoteng" | "putty" | "csv" | "keepass" | "bitwarden";
+
+/** Options d'analyse : mot de passe maître (en-tête, jamais dans l'URL), CSV, entrées liées. */
+export interface ImportParse {
+  password?: string;
+  sep?: string;
+  header?: "" | "yes" | "no";
+  map?: string[];
+  link?: boolean;
+}
+
+async function importPost<T>(path: string, file: Blob, opt: ImportParse, extra: Record<string, string> = {}): Promise<T> {
+  const q = new URLSearchParams(extra);
+  if (opt.sep) q.set("sep", opt.sep);
+  if (opt.header) q.set("header", opt.header);
+  if (opt.map) q.set("map", opt.map.join(","));
+  if (opt.link) q.set("link", "1");
+  const headers: Record<string, string> = { "X-Relay": "1", "Content-Type": "application/octet-stream" };
+  if (opt.password) headers["X-Relay-Import-Password"] = opt.password;
+  const resp = await fetch(`${path}?${q}`, { method: "POST", headers, body: file, credentials: "same-origin" });
+  const data = await resp.json().catch(() => undefined);
+  if (!resp.ok) throw new ApiError(resp.status, (data as { error?: string } | undefined)?.error ?? `Erreur ${resp.status}`);
+  return data as T;
+}
+
 export const importApi = {
-  preview: (file: Blob) => rawPost<ImportPlan>("/api/import/rdm/preview", file),
-  apply: (file: Blob, folder: string, defaults: { ssh: string; rdp: string }) =>
-    rawPost<{ folders: number; entries: number; credentials: number; rootId: string }>(
-      `/api/import/rdm/apply?${new URLSearchParams({ folder, sshDefault: defaults.ssh, rdpDefault: defaults.rdp })}`,
-      file,
-    ),
+  preview: (format: ImportFormat, file: Blob, opt: ImportParse = {}) => importPost<ImportPlan>(`/api/import/${format}/preview`, file, opt),
+  apply: (format: ImportFormat, file: Blob, opt: ImportParse, folder: string, defaults: { ssh: string; rdp: string }) =>
+    importPost<{ folders: number; entries: number; credentials: number; rootId: string }>(`/api/import/${format}/apply`, file, opt, {
+      folder,
+      sshDefault: defaults.ssh,
+      rdpDefault: defaults.rdp,
+    }),
 };
+
+/** Export d'inventaire (CSV/JSON) ; les mots de passe exigent un administrateur et une confirmation. */
+export async function exportInventory(format: "csv" | "json", includeSecrets: boolean): Promise<{ blob: Blob; name: string }> {
+  const resp = await fetch("/api/export", {
+    method: "POST",
+    headers: { "X-Relay": "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ format, includeSecrets, confirmSecrets: includeSecrets ? "EXPORTER" : "" }),
+    credentials: "same-origin",
+  });
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => undefined);
+    throw new ApiError(resp.status, (data as { error?: string } | undefined)?.error ?? `Erreur ${resp.status}`);
+  }
+  const name = /filename="([^"]+)"/.exec(resp.headers.get("Content-Disposition") ?? "")?.[1] ?? `relay-inventaire.${format}`;
+  return { blob: await resp.blob(), name };
+}
 
 export interface DuplicateGroup {
   key: string;
@@ -116,7 +158,7 @@ export const commandsApi = {
   cancel: (id: string) => req<void>("POST", `/api/commands/runs/${id}/cancel`, {}),
   history: () => req<CommandRun[]>("GET", "/api/commands/runs?limit=50"),
   saved: () => req<SavedCommand[]>("GET", "/api/commands/saved"),
-  save: (c: { name: string; command: string; sudo: boolean }, id?: string) =>
+  save: (c: { name: string; command: string; sudo: boolean } & Partial<Omit<SavedCommand, "id">>, id?: string) =>
     id ? req<SavedCommand>("PUT", `/api/commands/saved/${id}`, c) : req<SavedCommand>("POST", "/api/commands/saved", c),
   removeSaved: (id: string) => req<void>("DELETE", `/api/commands/saved/${id}`),
   forgetHost: (address: string) => req<void>("POST", "/api/known-hosts/forget", { address }),

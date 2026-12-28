@@ -365,7 +365,7 @@ func rekeySnapshot(snapshot *store.Snapshot, old, current *vault.Vault) error {
 		table := &snapshot.Tables[ti]
 		fields := map[string]string{}
 		switch table.Name {
-		case "credentials":
+		case "credentials", "trash_credentials", "credential_versions":
 			fields = map[string]string{"password_enc": "password", "private_key_enc": "privateKey", "passphrase_enc": "passphrase", "totp_enc": "totp"}
 		case "sources":
 			fields = map[string]string{"secret_enc": "secret"}
@@ -394,6 +394,13 @@ func rekeySnapshot(snapshot *store.Snapshot, old, current *vault.Vault) error {
 				context := aad(id, field)
 				if table.Name == "sources" {
 					context = sourceAAD(id)
+				}
+				if table.Name == "credential_versions" {
+					owner, ok := index["credential_id"]
+					if !ok || row[owner].Text == nil {
+						return errors.New("identifiant de la version absent")
+					}
+					context = historyAAD(*row[owner].Text, id, field)
 				}
 				plain, err := old.Open(*row[i].Text, context)
 				if err != nil {

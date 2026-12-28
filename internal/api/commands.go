@@ -229,12 +229,38 @@ func (s *Server) saveSaved(w http.ResponseWriter, r *http.Request) {
 		Name    string `json:"name"`
 		Command string `json:"command"`
 		Sudo    bool   `json:"sudo"`
+		// Champs des extraits : absents (clients antérieurs), ils sont conservés.
+		Description *string `json:"description"`
+		Category    *string `json:"category"`
+		Enter       *bool   `json:"enter"`
+		Shortcut    *string `json:"shortcut"`
 	}
 	if err := decode(r, &in); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	c, err := s.opt.Store.SaveCommand(r.Context(), store.SavedCommand{ID: chi.URLParam(r, "id"), Name: in.Name, Command: in.Command, Sudo: in.Sudo})
+	var c store.SavedCommand
+	var err error
+	if id := chi.URLParam(r, "id"); id != "" {
+		if c, err = s.opt.Store.GetSavedCommand(r.Context(), id); err != nil {
+			s.fail(w, r, err)
+			return
+		}
+	}
+	c.Name, c.Command, c.Sudo = in.Name, in.Command, in.Sudo
+	if in.Description != nil {
+		c.Description = *in.Description
+	}
+	if in.Category != nil {
+		c.Category = *in.Category
+	}
+	if in.Enter != nil {
+		c.Enter = *in.Enter
+	}
+	if in.Shortcut != nil {
+		c.Shortcut = *in.Shortcut
+	}
+	c, err = s.opt.Store.SaveCommand(r.Context(), c)
 	if err != nil {
 		s.fail(w, r, err)
 		return

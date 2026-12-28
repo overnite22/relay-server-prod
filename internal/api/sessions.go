@@ -23,7 +23,9 @@ type pendingSession struct {
 	entryID string
 	name    string
 	record  bool
-	exp     time.Time
+	// prompted : identifiants saisis à l'ouverture (noté dans l'audit, sans valeur).
+	prompted bool
+	exp      time.Time
 }
 
 type sessionTokens struct {

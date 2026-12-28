@@ -4,6 +4,7 @@ import {
   ChevronsUpDown,
   Copy,
   CopyX,
+  Dices,
   CircleDot,
   Film,
   Smartphone,
@@ -28,9 +29,18 @@ import {
   Trash2,
   X,
   Zap,
- Users,
- LogOut,
+  Columns2,
+  Rows2,
+  LayoutGrid,
+  Square,
+  AppWindow,
+  SquareTerminal,
+  Network,
+  Power,
+  Users,
+  LogOut,
 } from "lucide-react";
+import * as layout from "./layout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, entryInput, localAuthApi } from "./api";
 import { AvailabilityView } from "./components/AvailabilityView";
@@ -52,14 +62,25 @@ import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ImportDialog } from "./components/ImportDialog";
 import { PveSessionView } from "./components/PveSessionView";
 import { SourcesDialog } from "./components/SourcesDialog";
-import { Confirm, Modal, Prompt } from "./components/Modal";
+import { HistoryDialog } from "./components/HistoryDialog";
+import { TrashDialog } from "./components/TrashDialog";
+import { folderContent } from "./trash";
+import { Confirm, Modal } from "./components/Modal";
+import { NetToolsDialog, WakeDialog, type WakeItem } from "./components/NetTools";
+import { macOf, toolsApi, wakesFirst } from "./nettools";
+import { PasswordGenerator } from "./components/PasswordGenerator";
 import { NavTree, type Drag } from "./components/NavTree";
+import { CredentialPrompt, FolderDialog } from "./components/Organize";
+import { allTags, loadRecent, needsPrompt, promptDefaults, pushRecent, recallCredentials, rememberCredentials, saveRecent, type SearchFilters } from "./organize";
 import { Ribbon, type RibbonTab } from "./components/Ribbon";
 import { RecordingsDialog } from "./components/RecordingsDialog";
 import { QuickConnectDialog } from "./components/QuickConnectDialog";
 import { SessionView } from "./components/SessionView";
+import { Snippets } from "./components/Snippets";
+import { effectiveCredential } from "./credentials";
+import type { Vars } from "./snippets";
 import { FOLDER_COLOR, KINDS, KindIcon } from "./kinds";
-import type { ConnectionTest, Credential, Entry, EntryInput, Kind, QuickTarget, Selection, SessionTab, Tree, Workspace } from "./types";
+import type { ConnectionTest, Credential, Entry, EntryInput, Kind, PromptedCredentials, QuickTarget, Selection, SessionTab, Tree, Workspace } from "./types";
 
 const VAULT_NAME = "Homelab";
 const canRecord = (entry: Entry) => ["ssh", "rdp", "vnc"].includes(entry.kind);
@@ -70,6 +91,9 @@ type Dialog =
   | { type: "folder"; parentId: string | null; id?: string; name?: string }
   | { type: "credentials" }
   | { type: "audit" }
+  | { type: "passgen" }
+  | { type: "nettools"; entry: Entry }
+  | { type: "wake"; items: WakeItem[] }
   | { type: "backups" }
  | {type:"users"}
  | {type:"password"}
@@ -80,9 +104,12 @@ type Dialog =
   | { type: "connection-test"; entry: Entry }
   | { type: "quick"; initial?: QuickTarget; replaceKey?: string }
   | { type: "sources" }
+  | { type: "trash" }
+  | { type: "history"; target: "entry" | "folder"; id: string; name: string }
   | { type: "duplicates" }
   | { type: "import" }
   | { type: "about" }
+  | { type: "prompt"; entry: Entry; record: boolean }
   | { type: "confirm"; title: string; message: React.ReactNode; action: () => void; label: string };
 
 interface Menu {
@@ -102,18 +129,21 @@ function loadSet(key: string): Set<string> {
 export default function App() {
   const [tree, setTree] = useState<Tree>({ folders: [], entries: [] });
   const [credentials, setCredentials] = useState<Credential[]>([]);
-  const [me, setMe] = useState<{ user: string; version: string; canManageBackups: boolean; localAuth:boolean; isAdmin:boolean } | null>(null);
+  const [me, setMe] = useState<{ user: string; version: string; canManageBackups: boolean; localAuth:boolean; isAdmin:boolean; admin?: boolean } | null>(null);
   const [connectionStatus, setConnectionStatus] = useState<Record<string, ConnectionTest>>({});
   const [fatal, setFatal] = useState("");
   const [selection, setSelection] = useState<Selection>({ type: "root" });
   const [multi, setMulti] = useState<string[]>([]); // sélection multiple d'entrées
   const searchRef = useRef<HTMLInputElement>(null);
   const [expanded, setExpanded] = useState<Set<string>>(() => loadSet("relay.expanded"));
-  const [recent, setRecent] = useState<string[]>(() => [...loadSet("relay.recent")]);
+  const [recent, setRecent] = useState<string[]>([]);
   const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState<SearchFilters>({ tag: "", kind: "" });
   const [navMode, setNavMode] = useState<"nav" | "fav" | "recent">("nav");
   const [tabs, setTabs] = useState<SessionTab[]>([]);
   const [activeTab, setActiveTab] = useState("dashboard");
+  const [tiling, setTiling] = useState<layout.Tiling>(layout.TABS);
+  const [snippets, setSnippets] = useState(false);
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [menu, setMenu] = useState<Menu | null>(null);
   const [toasts, setToasts] = useState<{ id: number; msg: string }[]>([]);
@@ -144,7 +174,14 @@ export default function App() {
     localStorage.setItem("relay.theme", theme);
   }, [theme]);
   useEffect(() => localStorage.setItem("relay.expanded", JSON.stringify([...expanded])), [expanded]);
-  useEffect(() => localStorage.setItem("relay.recent", JSON.stringify(recent)), [recent]);
+  // Récents par utilisateur : chargés une fois l’utilisateur connu.
+  const user = me?.user;
+  useEffect(() => {
+    if (user !== undefined) setRecent(loadRecent(user));
+  }, [user]);
+  useEffect(() => {
+    if (user !== undefined) saveRecent(user, recent);
+  }, [user, recent]);
   useEffect(() => {
     const close = () => setMenu(null);
     window.addEventListener("click", close);
@@ -213,14 +250,39 @@ export default function App() {
       return n;
     });
 
-  const open = (e: Entry, record = false) => {
-    setRecent((r) => [e.id, ...r.filter((x) => x !== e.id)].slice(0, 15));
+  const wake = async (list: Entry[]) => {
+    try {
+      for (const e of list) await toolsApi.wake(e.id);
+      toast(list.length > 1 ? `Paquet de réveil envoyé à ${list.length} machines` : `Paquet de réveil envoyé à ${list[0].name}`);
+    } catch (err) {
+      toast((err as Error).message);
+    }
+  };
+
+  // Réveille la machine puis ouvre sa session ; plusieurs attentes partagent la fenêtre.
+  const wakeThenOpen = (item: WakeItem) =>
+    setDialog((d) => ({ type: "wake", items: [...(d?.type === "wake" ? d.items.filter((x) => x.entry.id !== item.entry.id) : []), item] }));
+
+  const open = (e: Entry, record = false, prompted?: PromptedCredentials, awake = false) => {
     if (e.kind === "web") {
+      setRecent((r) => pushRecent(r, e.id));
       window.open(e.url, "_blank", "noopener,noreferrer");
       return;
     }
+    if (!awake && wakesFirst(e)) {
+      wakeThenOpen({ entry: e, record, prompted });
+      return;
+    }
+    if (!prompted && needsPrompt(tree, e)) {
+      prompted = recallCredentials(e.id);
+      if (!prompted) {
+        setDialog({ type: "prompt", entry: e, record });
+        return;
+      }
+    }
+    setRecent((r) => pushRecent(r, e.id));
     const key = `${e.id}-${Date.now()}`;
-    setTabs((t) => [...t, { key, entryId: e.id, name: e.name, kind: e.kind, record }]);
+    setTabs((t) => [...t, { key, entryId: e.id, name: e.name, kind: e.kind, record, prompted }]);
     setActiveTab(key);
   };
 
@@ -288,10 +350,62 @@ export default function App() {
     setTabs((t) => {
       const idx = t.findIndex((x) => x.key === key);
       const next = t.filter((x) => x.key !== key);
-      if (activeTab === key) setActiveTab(next[Math.max(0, idx - 1)]?.key ?? "dashboard");
+      const tiled = layout.remove(tiling, key, next.map((x) => x.key));
+      setTiling(tiled);
+      if (activeTab === key) setActiveTab((tiled.mode !== "tabs" && layout.focused(tiled)) || next[Math.max(0, idx - 1)]?.key || "dashboard");
       return next;
     });
   };
+
+  // Vue côte à côte : disposition choisie dans le ruban, onglet actif suivi.
+  const changeLayout = (mode: layout.LayoutMode) => {
+    const open = tabs.map((t) => t.key);
+    const active = open.includes(activeTab) ? activeTab : null;
+    const next = layout.setMode(tiling, mode, open, active ?? open[0] ?? null);
+    setTiling(next);
+    if (mode !== "tabs" && layout.focused(next)) setActiveTab(layout.focused(next)!);
+  };
+  const focusPane = (pane: number) => {
+    const key = tiling.panes[pane];
+    setTiling({ ...tiling, focus: pane });
+    if (key) setActiveTab(key);
+  };
+  const assignPane = (pane: number, key: string | null) => {
+    const next = layout.assign(tiling, pane, key);
+    setTiling(next);
+    setActiveTab(layout.focused(next) ?? "dashboard");
+  };
+  useEffect(() => {
+    if (activeTab !== "dashboard") setTiling((t) => layout.show(t, activeTab));
+  }, [activeTab]);
+
+  // « Ouvrir dans une nouvelle fenêtre » : la fenêtre /session reprend l'onglet
+  // (lu chez l'ouvreur, jamais stocké) et se reconnecte ; l'onglet d'origine est fermé.
+  const popOut = (key: string) => {
+    const tab = tabs.find((t) => t.key === key && !t.tool);
+    if (!tab) return;
+    const nonce = crypto.randomUUID();
+    const store = ((window as unknown as { __relayPopouts?: Record<string, SessionTab> }).__relayPopouts ??= {});
+    store[nonce] = tab;
+    const w = window.open(`/session#${nonce}`, `relay-${nonce}`, "popup,width=1280,height=800");
+    if (!w) {
+      delete store[nonce];
+      toast("Fenêtre bloquée par le navigateur : autorisez les fenêtres surgissantes pour Relay.");
+      return;
+    }
+    closeTab(key);
+    toast(`${tab.name} : session ouverte dans une nouvelle fenêtre`);
+  };
+  useEffect(() => {
+    const onMessage = (ev: MessageEvent) => {
+      if (ev.origin !== location.origin || ev.data?.type !== "relay-reattach" || !ev.data.tab) return;
+      const tab = { ...(ev.data.tab as SessionTab), key: `${ev.data.tab.key}-r${Date.now()}` };
+      setTabs((t) => [...t, tab]);
+      setActiveTab(tab.key);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
 
   const newEntry = (kind: Kind, folderId: string | null) =>
     setDialog({
@@ -350,7 +464,7 @@ export default function App() {
         title: "Supprimer les entrées",
         message: (
           <>
-            Supprimer les <b>{group.length} entrées</b> sélectionnées ? Cette action est définitive.
+            Mettre en corbeille les <b>{group.length} entrées</b> sélectionnées ? Elles pourront être restaurées.
           </>
         ),
         label: "Supprimer",
@@ -366,7 +480,7 @@ export default function App() {
           }
           await reload();
           select({ type: "root" });
-          if (done) toast(`${done} entrée(s) supprimée(s)`);
+          if (done) toast(`${done} entrée(s) mise(s) en corbeille`);
         },
       });
     } else if (s.type === "entry") {
@@ -377,7 +491,7 @@ export default function App() {
         title: "Supprimer l'entrée",
         message: (
           <>
-            Supprimer l'entrée <b>{e.name}</b> ?
+            Mettre en corbeille l'entrée <b>{e.name}</b> ? Elle pourra être restaurée.
           </>
         ),
         label: "Supprimer",
@@ -386,7 +500,7 @@ export default function App() {
             await api.deleteEntry(e.id);
             await reload();
             select({ type: "root" });
-            toast("Entrée supprimée");
+            toast("Entrée mise en corbeille");
           } catch (err) {
             toast((err as Error).message);
           }
@@ -395,13 +509,19 @@ export default function App() {
     } else if (s.type === "folder") {
       const f = tree.folders.find((x) => x.id === s.id);
       if (!f) return;
+      const content = folderContent(tree, f.id);
       setDialog({
         type: "confirm",
         title: "Supprimer le dossier",
         message: (
           <>
-            Supprimer le dossier <b>{f.name}</b> ainsi que <b>tous ses sous-dossiers et entrées</b> ? Cette action est
-            définitive.
+            Mettre en corbeille le dossier <b>{f.name}</b>
+            {content.entries + content.folders > 0 ? (
+              <>
+                {" "}et tout son contenu : <b>{content.entries} entrée(s)</b> et <b>{content.folders} sous-dossier(s)</b>
+              </>
+            ) : " (vide)"}
+            {" "}? Il pourra être restauré d'un bloc.
           </>
         ),
         label: "Supprimer",
@@ -410,7 +530,7 @@ export default function App() {
             await api.deleteFolder(f.id);
             await reload();
             select({ type: "root" });
-            toast("Dossier supprimé");
+            toast("Dossier mis en corbeille");
           } catch (err) {
             toast((err as Error).message);
           }
@@ -437,6 +557,11 @@ export default function App() {
     } catch (err) {
       toast((err as Error).message);
     }
+  };
+
+  const showHistory = (s: Selection) => {
+    const item = s.type === "entry" ? tree.entries.find((x) => x.id === s.id) : s.type === "folder" ? tree.folders.find((x) => x.id === s.id) : undefined;
+    if (item && s.type !== "root") setDialog({ type: "history", target: s.type, id: s.id, name: item.name });
   };
 
   const renameFolder = (id: string) => {
@@ -525,21 +650,26 @@ export default function App() {
                 large: true,
                 onClick: () => openCommand(selection.type === "root" ? [] : sshTargets(selection)),
               },
+              { id: "snippets", label: "Extraits", Icon: SquareTerminal, color: "#3fb950", active: snippets, onClick: () => setSnippets((v) => !v) },
             ],
           },
           {
             label: "Coffre",
-            actions: [{ id: "creds", label: "Identifiants", Icon: KeyRound, color: "#d29922", large: true, onClick: () => setDialog({ type: "credentials" }) }],
+            actions: [{ id: "creds", label: "Identifiants", Icon: KeyRound, color: "#d29922", large: true, onClick: () => setDialog({ type: "credentials" }) },
+              { id: "passgen", label: "Générateur", Icon: Dices, color: "#d29922", onClick: () => setDialog({ type: "passgen" }) }],
           },
           {
             label: "Importer",
-            actions: [{ id: "import", label: "Importer depuis RDM", Icon: FileUp, color: "#58a6ff", large: true, onClick: () => setDialog({ type: "import" }) }],
+            actions: [{ id: "import", label: "Importer / Exporter", Icon: FileUp, color: "#58a6ff", large: true, onClick: () => setDialog({ type: "import" }) }],
           },
           {
             label: "Données",
             actions: [
               { id: "availability", label: "Disponibilité", Icon: Activity, color: "#3fb950", large: true, onClick: () => openAvailability(selectedFolderId) },
               { id: "reload", label: "Actualiser", Icon: RefreshCw, onClick: () => reload().then(() => toast("Données actualisées")) },
+              { id: "history", label: "Historique", Icon: History, color: "#58a6ff", disabled: selection.type === "root", onClick: () => showHistory(selection) },
+              { id: "nettools", label: "Outils réseau", Icon: Network, color: "#58a6ff", disabled: !selectedEntry || selectedEntry.kind === "pve", onClick: () => selectedEntry && setDialog({ type: "nettools", entry: selectedEntry }) },
+              { id: "wake", label: "Réveiller", Icon: Power, color: "#3fb950", disabled: !picked.some(macOf), onClick: () => wake(picked.filter(macOf)) },
             ],
           },
         ],
@@ -561,6 +691,16 @@ export default function App() {
               { id: "expand", label: "Tout développer", Icon: ChevronsUpDown, onClick: () => setExpanded(new Set(tree.folders.map((f) => f.id))) },
               { id: "collapse", label: "Tout réduire", Icon: ChevronsDownUp, onClick: () => setExpanded(new Set()) },
               { id: "dash", label: "Tableau de bord", Icon: LayoutDashboard, onClick: () => setActiveTab("dashboard") },
+            ],
+          },
+          {
+            label: "Disposition",
+            actions: [
+              { id: "layout-tabs", label: "Onglets", Icon: Square, onClick: () => changeLayout("tabs") },
+              { id: "layout-columns", label: "Côte à côte", Icon: Columns2, onClick: () => changeLayout("columns") },
+              { id: "layout-rows", label: "Haut / bas", Icon: Rows2, onClick: () => changeLayout("rows") },
+              { id: "layout-grid", label: "Mosaïque 4", Icon: LayoutGrid, onClick: () => changeLayout("grid") },
+              { id: "popout", label: "Nouvelle fenêtre", Icon: AppWindow, disabled: !tabs.some((t) => t.key === activeTab && !t.tool), onClick: () => popOut(activeTab) },
             ],
           },
         ],
@@ -587,6 +727,7 @@ export default function App() {
           {
             label: "Maintenance",
             actions: [
+              { id: "trash", label: "Corbeille", Icon: Trash2, color: "#f85149", large: true, onClick: () => setDialog({ type: "trash" }) },
               { id: "dups", label: "Doublons", Icon: CopyX, color: "#d29922", large: true, onClick: () => setDialog({ type: "duplicates" }) },
               ...(me?.localAuth&&me.isAdmin?[{id:"users",label:"Comptes locaux",Icon:Users,large:true,onClick:()=>setDialog({type:"users" as const})}]:[]),
               ...(me?.canManageBackups ? [{ id: "backups", label: "Sauvegarde", Icon: HardDrive, color: "#58a6ff", large: true, onClick: () => setDialog({type:"backups" as const}) }] : []),
@@ -600,7 +741,7 @@ export default function App() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [selection, selectedEntry, selectedFolderId, theme, tree, me, multi],
+    [selection, selectedEntry, selectedFolderId, theme, tree, me, multi, tabs, activeTab, tiling, snippets],
   );
 
   if (fatal) {
@@ -667,6 +808,7 @@ export default function App() {
     if (e && picked.length > 1 && picked.includes(e)) {
       const group = picked;
       items.push({ label: `Ouvrir les ${group.length} entrées`, Icon: Play, run: () => group.forEach((x) => open(x)) });
+      if (group.some(macOf)) items.push({ label: "Réveiller (Wake-on-LAN)", Icon: Power, run: () => wake(group.filter(macOf)) });
       items.push("sep");
       items.push({ label: `Supprimer les ${group.length} entrées`, Icon: Trash2, run: () => askDelete(s), danger: true });
       return items;
@@ -674,6 +816,9 @@ export default function App() {
     if (e) {
       items.push({ label: e.kind === "web" ? "Ouvrir le site" : "Ouvrir la session", Icon: e.kind === "web" ? ExternalLink : Play, run: () => open(e) });
       if (canTestConnection(e)) items.push({ label: "Tester la connexion", Icon: Activity, run: () => setDialog({ type: "connection-test", entry: e }) });
+      if (e.kind !== "pve") items.push({ label: "Outils réseau…", Icon: Network, run: () => setDialog({ type: "nettools", entry: e }) });
+      if (macOf(e)) items.push({ label: "Réveiller (Wake-on-LAN)", Icon: Power, run: () => wake([e]) });
+      if (macOf(e) && canTestConnection(e)) items.push({ label: "Réveiller puis ouvrir la session", Icon: Power, run: () => wakeThenOpen({ entry: e, record: false }) });
       if (canRecord(e)) items.push({ label: "Ouvrir et enregistrer", Icon: CircleDot, run: () => open(e, true) });
       items.push({ label: "Modifier…", Icon: Pencil, run: () => edit(e) });
       items.push({ label: "Dupliquer", Icon: Copy, run: () => duplicate(e) });
@@ -695,12 +840,40 @@ export default function App() {
     if (s.type === "folder") items.push({ label: "Renommer…", Icon: Pencil, run: () => renameFolder(s.id) });
     if (s.type !== "root") {
       items.push("sep");
+      items.push({ label: "Historique des versions…", Icon: History, run: () => showHistory(s) });
       items.push({ label: "Supprimer", Icon: Trash2, run: () => askDelete(s), danger: true });
     }
     return items;
   };
 
   const activeSession = tabs.find((t) => t.key === activeTab);
+  // Variables des extraits : onglet, sinon entrée choisie dans l'arborescence.
+  const snippetVars = (key: string): Vars => {
+    const tab = tabs.find((t) => t.key === key);
+    const entry = tab ? tree.entries.find((e) => e.id === tab.entryId) : selectedEntry;
+    const target = tab?.quick?.target ?? entry;
+    const credId = tab?.quick ? tab.quick.target.credentialId : entry && effectiveCredential(tree, entry).id;
+    return {
+      host: target?.host ?? "",
+      port: target?.port || (target?.kind === "ssh" ? 22 : 0),
+      user: tab?.prompted?.username || credentials.find((c) => c.id === credId)?.username || target?.username || "",
+      name: entry?.name ?? tab?.name ?? "",
+    };
+  };
+  const tiledView = tiling.mode !== "tabs" && activeTab !== "dashboard";
+  const paneHead = (pane: number, tab: SessionTab | null) => (
+    <div className="pane-head">
+      <select aria-label={`Session du panneau ${pane + 1}`} value={tab?.key ?? ""} onChange={(e) => assignPane(pane, e.target.value || null)}>
+        <option value="">(panneau vide)</option>
+        {tabs.map((x) => <option key={x.key} value={x.key}>{x.name}</option>)}
+      </select>
+      {tab && !tab.tool && (
+        <button className="tab-close" title="Ouvrir dans une nouvelle fenêtre" aria-label="Ouvrir dans une nouvelle fenêtre" onClick={() => popOut(tab.key)}>
+          <AppWindow size={14} />
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="app">
@@ -731,12 +904,22 @@ export default function App() {
           </div>
           <div className="nav-search">
             <Search size={14} />
-            <input ref={searchRef} placeholder="Rechercher (nom, hôte, notes)… (Ctrl+F)" value={search} onChange={(e) => setSearch(e.target.value)} />
-            {search && (
-              <button className="icon-btn" onClick={() => setSearch("")} title="Effacer">
+            <input ref={searchRef} placeholder="Rechercher (nom, hôte, notes, étiquettes, champs)… (Ctrl+F)" value={search} onChange={(e) => setSearch(e.target.value)} />
+            {(search || filters.tag || filters.kind) && (
+              <button className="icon-btn" onClick={() => { setSearch(""); setFilters({ tag: "", kind: "" }); }} title="Effacer">
                 <X size={13} />
               </button>
             )}
+          </div>
+          <div className="nav-filters">
+            <select aria-label="Filtrer par étiquette" value={filters.tag} onChange={(e) => setFilters({ ...filters, tag: e.target.value })}>
+              <option value="">Toutes les étiquettes</option>
+              {allTags(tree.entries).map((t) => <option key={t} value={t}>{t}</option>)}
+            </select>
+            <select aria-label="Filtrer par protocole" value={filters.kind} onChange={(e) => setFilters({ ...filters, kind: e.target.value as Kind | "" })}>
+              <option value="">Tous les protocoles</option>
+              {(Object.keys(KINDS) as Kind[]).map((k) => <option key={k} value={k}>{KINDS[k].label}</option>)}
+            </select>
           </div>
           <NavTree
             tree={tree}
@@ -745,11 +928,12 @@ export default function App() {
             selection={selection}
             expanded={expanded}
             search={search}
+            filters={filters}
             mode={navMode}
             recent={recent}
             onSelect={(s) => {
               select(s);
-              if (s.type === "entry" && (search || navMode !== "nav")) {
+              if (s.type === "entry" && (search || filters.tag || filters.kind || navMode !== "nav")) {
                 const e = tree.entries.find((x) => x.id === s.id);
                 if (e) reveal(e.folderId);
               }
@@ -791,6 +975,12 @@ export default function App() {
               >
                 {t.tool === "command" ? <Zap size={14} color="#e3b341" /> : t.tool === "availability" ? <Activity size={14} color="#3fb950" /> : <KindIcon kind={t.kind} size={14} />}
                 <span>{t.name}</span>
+                {!t.tool && (
+                  <button className="tab-close" title="Ouvrir dans une nouvelle fenêtre" aria-label={`Ouvrir ${t.name} dans une nouvelle fenêtre`}
+                    onClick={(e) => { e.stopPropagation(); popOut(t.key); }}>
+                    <AppWindow size={12} />
+                  </button>
+                )}
                 <button
                   className="tab-close"
                   onClick={(e) => {
@@ -804,7 +994,7 @@ export default function App() {
               </div>
             ))}
           </div>
-          <div className="doc-body">
+          <div className={`doc-body${tiledView ? ` tiled tiled-${tiling.mode}` : ""}`}>
             <div style={{ display: activeTab === "dashboard" ? "block" : "none", height: "100%", overflow: "auto" }}>
               <Dashboard
                 tree={tree}
@@ -825,21 +1015,42 @@ export default function App() {
                 onToast={toast}
               />
             </div>
-            {tabs.map((t) =>
-              t.tool === "availability" ? (
-                <AvailabilityView key={t.key} tab={t} active={activeTab === t.key} tree={tree} results={connectionStatus}
+            {tabs.map((t) => {
+              const pane = tiledView ? tiling.panes.indexOf(t.key) : -1;
+              const shown = tiledView ? pane >= 0 : activeTab === t.key;
+              const cell = pane >= 0 ? layout.paneCell(tiling.mode, pane) : null;
+              return (
+              <div key={t.key} className={pane >= 0 ? `pane${pane === tiling.focus ? " focused" : ""}` : "pane-slot"} data-pane={pane >= 0 ? pane + 1 : undefined}
+                style={cell ? { gridRow: cell.row, gridColumn: cell.column } : undefined}
+                onMouseDownCapture={pane >= 0 && pane !== tiling.focus ? () => focusPane(pane) : undefined}>
+              {pane >= 0 && paneHead(pane, t)}
+              <div className="pane-body">
+              {t.tool === "availability" ? (
+                <AvailabilityView key={t.key} tab={t} active={shown} tree={tree} results={connectionStatus}
                   onResult={updateConnectionStatus} onOpen={open} onTest={(entry) => setDialog({ type: "connection-test", entry })} />
               ) : t.tool === "command" ? (
-                <CommandView key={t.key} tab={t} active={activeTab === t.key} tree={tree} onToast={toast} />
+                <CommandView key={t.key} tab={t} active={shown} tree={tree} onToast={toast} />
               ) : t.kind === "pve" ? (
-                <PveSessionView key={t.key} tab={t} active={activeTab === t.key} onToast={toast} />
+                <PveSessionView key={t.key} tab={t} active={shown} onToast={toast} />
               ) : (
-                <SessionView key={t.key} tab={t} active={activeTab === t.key} onToast={toast}
+                <SessionView key={t.key} tab={t} active={shown} onToast={toast}
                   onReconnect={t.quick ? () => setDialog({ type: "quick", initial: t.quick?.target, replaceKey: t.key }) : undefined} />
-              ),
-            )}
+              )}
+              </div>
+              </div>
+              );
+            })}
+            {tiledView && tiling.panes.map((k, i) => k === null && (
+              <div key={`empty-${i}`} className={`pane empty${i === tiling.focus ? " focused" : ""}`} data-pane={i + 1}
+                style={{ gridRow: layout.paneCell(tiling.mode, i).row, gridColumn: layout.paneCell(tiling.mode, i).column }}
+                onMouseDownCapture={() => i !== tiling.focus && setTiling({ ...tiling, focus: i })}>
+                {paneHead(i, null)}
+                <div className="pane-body">Panneau vide : choisissez une session dans son en-tête.</div>
+              </div>
+            ))}
           </div>
         </main>
+        <Snippets open={snippets} active={activeTab} varsOf={snippetVars} onToast={toast} onClose={() => setSnippets(false)} />
       </div>
 
       <footer className="statusbar">
@@ -911,14 +1122,13 @@ export default function App() {
         />
       )}
       {dialog?.type === "folder" && (
-        <Prompt
-          title={dialog.id ? "Renommer le dossier" : "Nouveau dossier"}
-          label="Nom du dossier"
-          initial={dialog.name}
+        <FolderDialog
+          title={dialog.id ? "Propriétés du dossier" : "Nouveau dossier"}
+          initial={tree.folders.find((f) => f.id === dialog.id)}
           onClose={() => setDialog(null)}
-          onSubmit={async (name) => {
+          onSubmit={async (name, settings) => {
             try {
-              const f = await api.saveFolder({ name, parentId: dialog.parentId }, dialog.id);
+              const f = await api.saveFolder({ name, parentId: dialog.parentId, settings }, dialog.id);
               await reload();
               setDialog(null);
               if (dialog.parentId) reveal(dialog.parentId);
@@ -926,6 +1136,19 @@ export default function App() {
             } catch (err) {
               toast((err as Error).message);
             }
+          }}
+        />
+      )}
+      {dialog?.type === "prompt" && (
+        <CredentialPrompt
+          name={dialog.entry.name}
+          kind={dialog.entry.kind}
+          initial={promptDefaults(tree, credentials, dialog.entry)}
+          onClose={() => setDialog(null)}
+          onSubmit={(c, remember) => {
+            if (remember) rememberCredentials(dialog.entry.id, c);
+            setDialog(null);
+            open(dialog.entry, dialog.record, c);
           }}
         />
       )}
@@ -937,6 +1160,19 @@ export default function App() {
           onToast={toast}
         />
       )}
+      {dialog?.type === "nettools" && <NetToolsDialog entry={dialog.entry} onClose={() => setDialog(null)} onToast={toast} />}
+      {dialog?.type === "wake" && (
+        <WakeDialog items={dialog.items} onClose={() => setDialog(null)}
+          onReady={(item) => {
+            // Avant open() : la saisie d'identifiants peut prendre la place de cette fenêtre.
+            setDialog((d) => {
+              const rest = d?.type === "wake" ? d.items.filter((x) => x !== item) : [];
+              return rest.length ? { type: "wake", items: rest } : d?.type === "wake" ? null : d;
+            });
+            open(item.entry, item.record, item.prompted, true);
+          }} />
+      )}
+      {dialog?.type === "passgen" && <PasswordGenerator onClose={() => setDialog(null)} onToast={toast} />}
       {dialog?.type === "recordings" && <RecordingsDialog onClose={() => setDialog(null)} />}
       {dialog?.type === "devices" && <DevicesDialog onClose={() => setDialog(null)} onToast={toast} />}
       {dialog?.type === "audit" && <AuditDialog onClose={() => setDialog(null)} />}
@@ -957,17 +1193,23 @@ export default function App() {
           />
         </ErrorBoundary>
       )}
+      {dialog?.type === "trash" && <TrashDialog onChanged={reload} onClose={() => setDialog(null)} onToast={toast} />}
+      {dialog?.type === "history" && (
+        <HistoryDialog type={dialog.target} id={dialog.id} name={dialog.name} onRestored={reload} onClose={() => setDialog(null)} onToast={toast} />
+      )}
       {dialog?.type === "sources" && (
         <SourcesDialog credentials={credentials} onSynced={reload} onClose={() => setDialog(null)} onToast={toast} />
       )}
       {dialog?.type === "import" && (
         <ErrorBoundary label="La fenêtre d'import a rencontré une erreur" onReset={() => setDialog(null)}>
           <ImportDialog
+          admin={!!me?.admin}
+          onBackup={() => setDialog({ type: "backups" })}
           onClose={() => setDialog(null)}
           onDone={async (rootId, msg) => {
             await reload();
             setDialog(null);
-            select({ type: "folder", id: rootId });
+            if (rootId) select({ type: "folder", id: rootId });
             toast(msg);
           }}
           />

@@ -83,6 +83,11 @@ Relay authenticates every API request itself.
 - SFTP, per-user redirected RDP drive, clipboard and fullscreen.
 - NetBox/Proxmox sync, RDM import preview and duplicate merging.
 - Parallel SSH commands with bounded output, timeout and cancellation.
+- Command snippets with variables, sent to one SSH session or to all of them.
+- Side-by-side sessions (2 or 4) and sessions in their own window.
+- Tags, custom fields, icons and colours; import from mRemoteNG, PuTTY, CSV, KeePass and Bitwarden; CSV/JSON export.
+- Trash (30 days by default), version history of entries and folders, encrypted credential history.
+- DNS, port and Wake-on-LAN tools limited to the hosts of existing entries, and a password generator.
 - Markdown notes, attachments, private workspaces and recordings.
 - TCP availability checks, filters and scoped retests.
 - Password-encrypted content backups, including completed recordings.
@@ -111,6 +116,12 @@ RDP transfer directories use a SHA-256 identity namespace. Legacy files must be 
 operator after checking that the old directory name was not shared by multiple identities.
 Never expose guacd or development authentication to an untrusted network.
 
+Deleted items stay in the trash and keep their attachments and encrypted secrets until they are purged;
+every authorised user can restore or purge them. Version history keeps notes in clear text and never stores
+secrets; previous credential versions are encrypted like the vault and revealing one is audited. Exporting
+passwords is limited to the people who manage backups (local administrator or `RELAY_ADMIN_USERS`) from a web
+session. Wake-on-LAN broadcasts do not leave a Docker bridge network: use host or macvlan networking.
+
 ## Images and updates
 
 Relay runs as nonroot in a distroless image. The supplied guacd image builds Apache Guacamole
@@ -127,7 +138,7 @@ Never delete named volumes during updates.
 
 ## Build and develop
 
-Requires Go 1.27.4 or newer and Node.js 22:
+Requires Go 1.27.5 or newer and Node.js 22:
 
 ```sh
 cd web && npm ci && npm run build && cd ..

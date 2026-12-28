@@ -53,14 +53,19 @@ type CommandRun struct {
 	Results    json.RawMessage `json:"results,omitempty"`
 }
 
-// SavedCommand est une commande enregistrée (bibliothèque).
+// SavedCommand est une commande enregistrée : bibliothèque commune aux
+// exécutions en masse et aux extraits envoyés dans un terminal (snippets.go).
 type SavedCommand struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	Command   string    `json:"command"`
-	Sudo      bool      `json:"sudo"`
-	CreatedAt time.Time `json:"createdAt"`
-	UpdatedAt time.Time `json:"updatedAt"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	Command     string    `json:"command"`
+	Sudo        bool      `json:"sudo"`
+	Description string    `json:"description"`
+	Category    string    `json:"category"`
+	Enter       bool      `json:"enter"`
+	Shortcut    string    `json:"shortcut"`
+	CreatedAt   time.Time `json:"createdAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
 }
 
 func b2i(b bool) int {
@@ -143,20 +148,17 @@ func (s *Store) GetRun(ctx context.Context, id string) (CommandRun, error) {
 
 // ListSavedCommands renvoie la bibliothèque de commandes.
 func (s *Store) ListSavedCommands(ctx context.Context) ([]SavedCommand, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, command, sudo, created_at, updated_at FROM saved_commands ORDER BY name COLLATE NOCASE`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+savedCols+` FROM saved_commands ORDER BY name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []SavedCommand{}
 	for rows.Next() {
-		var c SavedCommand
-		var sudo int
-		var cr, up int64
-		if err := rows.Scan(&c.ID, &c.Name, &c.Command, &sudo, &cr, &up); err != nil {
+		c, err := scanSaved(rows)
+		if err != nil {
 			return nil, err
 		}
-		c.Sudo, c.CreatedAt, c.UpdatedAt = sudo != 0, ts(cr), ts(up)
 		out = append(out, c)
 	}
 	return out, rows.Err()
@@ -164,19 +166,20 @@ func (s *Store) ListSavedCommands(ctx context.Context) ([]SavedCommand, error) {
 
 // SaveCommand crée (ID vide) ou met à jour une commande enregistrée.
 func (s *Store) SaveCommand(ctx context.Context, c SavedCommand) (SavedCommand, error) {
-	c.Name = clean(c.Name)
-	if c.Name == "" || clean(c.Command) == "" {
-		return c, ErrInvalid{"le nom et la commande sont obligatoires"}
+	if err := c.normalize(); err != nil {
+		return c, err
 	}
 	t := now()
 	if c.ID == "" {
 		c.ID = NewID()
-		if _, err := s.db.ExecContext(ctx, `INSERT INTO saved_commands (id, name, command, sudo, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			c.ID, c.Name, c.Command, b2i(c.Sudo), t, t); err != nil {
+		if _, err := s.db.ExecContext(ctx, `INSERT INTO saved_commands (id, name, command, sudo, description, category, enter, shortcut, created_at, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.ID, c.Name, c.Command, b2i(c.Sudo), c.Description, c.Category, b2i(c.Enter), c.Shortcut, t, t); err != nil {
 			return c, err
 		}
 	} else {
-		res, err := s.db.ExecContext(ctx, `UPDATE saved_commands SET name = ?, command = ?, sudo = ?, updated_at = ? WHERE id = ?`, c.Name, c.Command, b2i(c.Sudo), t, c.ID)
+		res, err := s.db.ExecContext(ctx, `UPDATE saved_commands SET name = ?, command = ?, sudo = ?, description = ?, category = ?, enter = ?, shortcut = ?, updated_at = ? WHERE id = ?`,
+			c.Name, c.Command, b2i(c.Sudo), c.Description, c.Category, b2i(c.Enter), c.Shortcut, t, c.ID)
 		if err != nil {
 			return c, err
 		}

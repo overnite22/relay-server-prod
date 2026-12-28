@@ -83,6 +83,11 @@ Relay authentifie lui-même chaque requête d'API.
 - SFTP, lecteur RDP redirigé par utilisateur, presse-papiers et plein écran.
 - Synchronisation NetBox/Proxmox, aperçu d'import RDM et fusion des doublons.
 - Commandes SSH parallèles avec sortie bornée, délai d'expiration et annulation.
+- Extraits de commandes avec variables, envoyés à une session SSH ou à toutes.
+- Sessions côte à côte (2 ou 4) et sessions dans leur propre fenêtre.
+- Étiquettes, champs personnalisés, icônes et couleurs ; import mRemoteNG, PuTTY, CSV, KeePass et Bitwarden ; export CSV/JSON.
+- Corbeille (30 jours par défaut), historique des versions des entrées et dossiers, historique chiffré des identifiants.
+- Outils DNS, ports et Wake-on-LAN limités aux hôtes des entrées existantes, et générateur de mots de passe.
 - Notes Markdown, pièces jointes, espaces de travail privés et enregistrements.
 - Contrôles de disponibilité TCP, filtres et nouveaux tests ciblés.
 - Sauvegardes de contenu chiffrées par mot de passe, enregistrements terminés inclus.
@@ -111,6 +116,13 @@ Les répertoires de transfert RDP utilisent un espace de noms d'identité SHA-25
 opérateur après avoir vérifié que l'ancien nom de répertoire n'était pas partagé par plusieurs identités.
 N'exposez jamais guacd ni l'authentification de développement à un réseau non fiable.
 
+Les éléments supprimés restent dans la corbeille avec leurs pièces jointes et leurs secrets chiffrés jusqu'à
+la purge ; tout utilisateur autorisé peut les restaurer ou les purger. L'historique des versions garde les notes
+en clair et jamais de secret ; les anciennes versions d'un identifiant sont chiffrées comme le coffre et leur
+affichage est journalisé. L'export des mots de passe est réservé aux personnes qui gèrent les sauvegardes
+(administrateur local ou `RELAY_ADMIN_USERS`), depuis une session web. La diffusion Wake-on-LAN ne sort pas
+d'un réseau Docker « bridge » : utilisez un réseau « host » ou macvlan.
+
 ## Images et mises à jour
 
 Relay s'exécute en utilisateur non root dans une image distroless. L'image guacd fournie compile Apache Guacamole
@@ -127,7 +139,7 @@ Ne supprimez jamais les volumes nommés lors des mises à jour.
 
 ## Compilation et développement
 
-Nécessite Go 1.27.4 ou plus récent et Node.js 22 :
+Nécessite Go 1.27.5 ou plus récent et Node.js 22 :
 
 ```sh
 cd web && npm ci && npm run build && cd ..

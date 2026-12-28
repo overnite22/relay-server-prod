@@ -156,6 +156,14 @@ type Credential struct {
 	EncryptedSecret bool   `json:"encryptedSecret"`
 	PrivateKey      string `json:"-"`
 	HasPrivateKey   bool   `json:"hasPrivateKey"`
+	// Champs des autres formats d'import (gestionnaires de mots de passe...).
+	Notes   string   `json:"-"`
+	TOTP    string   `json:"-"`
+	HasTOTP bool     `json:"hasTotp"`
+	Path    []string `json:"path,omitempty"` // groupe d'origine
+	// Grouped préfixe le nom par le dossier d'import et le groupe d'origine
+	// (« Import KeePass / Perso / Messagerie ») : le coffre n'a pas de dossiers.
+	Grouped bool `json:"-"`
 }
 
 type Skipped struct {
@@ -171,6 +179,19 @@ type Plan struct {
 	Credentials []Credential `json:"credentials"`
 	Skipped     []Skipped    `json:"skipped"`
 	Warnings    []string     `json:"warnings"`
+	// Format analysé (rdm, mremoteng, putty, csv, keepass, bitwarden).
+	Format string `json:"format"`
+	// Table décrit un CSV analysé (séparateur, en-tête, correspondance).
+	Table *Table `json:"table,omitempty"`
+}
+
+// Table décrit un fichier tabulaire analysé (import CSV).
+type Table struct {
+	Separator string     `json:"separator"`
+	Header    bool       `json:"header"`
+	Columns   []string   `json:"columns"`
+	Sample    [][]string `json:"sample"`
+	Mapping   []string   `json:"mapping"` // champ Relay par colonne ("" = ignorée)
 }
 
 var kindByType = map[string]string{
@@ -462,9 +483,14 @@ func Apply(ctx context.Context, st *store.Store, p Plan, rootName string, def De
 	if strings.TrimSpace(rootName) == "" {
 		rootName = "Import RDM"
 	}
-	root, err := st.SaveFolder(ctx, store.Folder{Name: rootName})
-	if err != nil {
-		return res, err
+	// Le dossier racine n'est créé que s'il reçoit quelque chose : un import
+	// de gestionnaire de mots de passe peut ne créer que des identifiants.
+	var root store.Folder
+	var err error
+	if len(p.Folders) > 0 || len(p.Entries) > 0 {
+		if root, err = st.SaveFolder(ctx, store.Folder{Name: rootName}); err != nil {
+			return res, err
+		}
 	}
 	res.RootID = root.ID
 	folders := map[string]string{"": root.ID}
@@ -496,9 +522,15 @@ func Apply(ctx context.Context, st *store.Store, p Plan, rootName string, def De
 	credIDs := map[string]string{}
 	for _, c := range p.Credentials {
 		id := store.NewID()
-		cr := store.Credential{ID: id, Name: c.Name, Username: c.Username, Domain: c.Domain}
+		cr := store.Credential{ID: id, Name: c.Name, Username: c.Username, Domain: c.Domain, Notes: c.Notes}
+		if c.Grouped {
+			cr.Name = strings.Join(append(append([]string{rootName}, c.Path...), c.Name), " / ")
+		}
 		if c.EncryptedSecret {
-			cr.Notes = "Importé depuis RDM : mot de passe à ressaisir."
+			cr.Notes = strings.TrimSpace(cr.Notes + "\n\nImporté depuis RDM : mot de passe à ressaisir.")
+		}
+		if cr.TOTPEnc, err = seal(id, "totp", c.TOTP); err != nil {
+			return res, err
 		}
 		if cr.PasswordEnc, err = seal(id, "password", c.Password); err != nil {
 			return res, err

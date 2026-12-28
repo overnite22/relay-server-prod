@@ -8,8 +8,10 @@
 //     propres à la source (nœud, VMID) sont rafraîchis : le dossier,
 //     l'identifiant, les notes, les favoris et les réglages choisis par
 //     l'utilisateur sont conservés ;
-//   - une entrée qui n'existe plus côté source est supprimée, sauf si son
-//     identifiant figure dans Keep (invité arrêté dont l'IP est inconnue).
+//   - une entrée qui n'existe plus côté source est mise en corbeille, sauf si
+//     son identifiant figure dans Keep (invité arrêté dont l'IP est inconnue) ;
+//     si elle réapparaît, elle en ressort avec ses notes et ses réglages ;
+//   - une entrée mise en corbeille par l'utilisateur n'est pas recréée.
 package syncer
 
 import (
@@ -241,22 +243,25 @@ func CollectNetBox(ctx context.Context, c *netbox.Client, opt Options) (Plan, er
 // Apply applique un plan à la base pour la source src.
 func Apply(ctx context.Context, st *store.Store, src store.Source, opt Options, p Plan) (Result, error) {
 	var res Result
-	// Dossier racine de la source.
+	ctx = store.WithSyncActor(ctx, "synchronisation "+src.Name)
+	// Dossier racine de la source, créé seulement s'il reçoit une entrée (il
+	// peut être en corbeille avec tout son contenu).
 	root := ""
 	if src.FolderID != nil && st.FolderExists(ctx, *src.FolderID) {
 		root = *src.FolderID
-	} else {
-		id, err := st.EnsureFolder(ctx, nil, src.Name)
-		if err != nil {
-			return res, err
-		}
-		root = id
-		if err := st.SetSourceFolder(ctx, src.ID, id); err != nil {
-			return res, err
-		}
 	}
-	folderCache := map[string]string{"": root}
+	folderCache := map[string]string{}
 	folderFor := func(path []string) (string, error) {
+		if root == "" {
+			id, err := st.EnsureFolder(ctx, nil, src.Name)
+			if err != nil {
+				return "", err
+			}
+			if err := st.SetSourceFolder(ctx, src.ID, id); err != nil {
+				return "", err
+			}
+			root = id
+		}
 		key := ""
 		parent := root
 		for _, part := range path {
@@ -306,6 +311,26 @@ func Apply(ctx context.Context, st *store.Store, src store.Source, opt Options, 
 			if excluded[it.ExternalID] {
 				continue // supprimée ou fusionnée par l'utilisateur
 			}
+			back, atRoot, found, err := st.RestoreSynced(ctx, src.ID, it.ExternalID)
+			if err != nil {
+				return res, err
+			}
+			cur, ok = back, found
+			if found {
+				res.Created++
+			}
+			if atRoot { // dossier d'origine disparu
+				folderID, err := folderFor(it.Folder)
+				if err != nil {
+					return res, err
+				}
+				cur.FolderID = &folderID
+				if cur, err = st.SaveEntry(ctx, cur); err != nil {
+					return res, fmt.Errorf("%s : %w", it.Name, err)
+				}
+			}
+		}
+		if !ok {
 			folderID, err := folderFor(it.Folder)
 			if err != nil {
 				return res, err

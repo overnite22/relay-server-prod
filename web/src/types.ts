@@ -2,6 +2,8 @@ export type Kind = "rdp" | "ssh" | "vnc" | "web" | "pve";
 
 export interface Folder {
   credentials: Partial<Record<Kind,string|null>>;
+  /** Icône et couleur (settings.icon, settings.color), comme les entrées. */
+  settings?: Record<string, unknown>;
   id: string;
   parentId: string | null;
   name: string;
@@ -92,6 +94,14 @@ export interface SessionTab {
   record?: boolean;
   quick?: { target: QuickTarget; token: string };
   targets?: string[];
+  /** Identifiants saisis à l’ouverture : en mémoire uniquement, réutilisés à la reconnexion. */
+  prompted?: PromptedCredentials;
+}
+
+export interface PromptedCredentials {
+  username: string;
+  password: string;
+  domain: string;
 }
 
 export type SourceKind = "proxmox" | "netbox";
@@ -134,9 +144,11 @@ export interface SourceInput {
 export interface ImportPlan {
   folders: { path: string[] }[];
   entries: { name: string; kind: Kind; host: string; port: number; url: string; username: string; path: string[]; credential: string; inlineSecret: boolean; rdmType: string }[];
-  credentials: { name: string; username: string; domain: string; hasPassword: boolean; encryptedSecret: boolean; hasPrivateKey: boolean }[];
+  credentials: { name: string; username: string; domain: string; hasPassword: boolean; encryptedSecret: boolean; hasPrivateKey: boolean; hasTotp?: boolean; path?: string[] }[];
   skipped: { name: string; type: string; reason: string }[];
   warnings: string[];
+  format?: string;
+  table?: { separator: string; header: boolean; columns: string[]; sample: string[][]; mapping: string[] };
 }
 
 export type RunStatus = "pending" | "running" | "ok" | "failed" | "error" | "canceled";
@@ -173,6 +185,12 @@ export interface SavedCommand {
   name: string;
   command: string;
   sudo: boolean;
+  description: string;
+  category: string;
+  /** Entrée envoyée après le texte. */
+  enter: boolean;
+  /** « ctrl+shift+k », « alt+f5 » ou vide. */
+  shortcut: string;
 }
 
 export interface Recording {

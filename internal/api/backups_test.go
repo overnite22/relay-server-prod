@@ -57,6 +57,13 @@ func TestPortableBackupAndAtomicRestore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	trashed, _ := source.opt.Vault.Seal("trashed-secret", aad("trashed-id", "password"))
+	if _, err := source.opt.Store.SaveCredential(ctx, store.Credential{ID: "trashed-id", Name: "ancien", PasswordEnc: trashed}); err != nil {
+		t.Fatal(err)
+	}
+	if err := source.opt.Store.DeleteCredential(ctx, "trashed-id"); err != nil {
+		t.Fatal(err)
+	}
 	source.opt.Store.SaveWorkspace(ctx, "owner@local", store.Workspace{Name: "morning", EntryIDs: []string{entry.ID}})
 	recordPath := filepath.Join(source.opt.RecordingsDir, strings.Repeat("a", 64), strings.Repeat("b", 32), "session.guac")
 	os.MkdirAll(filepath.Dir(recordPath), 0o700)
@@ -124,6 +131,17 @@ func TestPortableBackupAndAtomicRestore(t *testing.T) {
 	token, err := dest.opt.Vault.Open(src.SecretEnc, sourceAAD(src.ID))
 	if err != nil || token != "source-token" {
 		t.Fatal("source token not portable", err)
+	}
+	bin, err := dest.opt.Store.Trashed(ctx, "trashed-id")
+	if err != nil {
+		t.Fatal("trash lost", err)
+	}
+	if _, err := dest.opt.Store.RestoreTrash(ctx, bin.ID); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := dest.opt.Store.GetCredential(ctx, "trashed-id")
+	if plain, err := dest.openField(old, "password"); err != nil || plain != "trashed-secret" {
+		t.Fatal("trashed credential not portable", err)
 	}
 	run, err := dest.opt.Store.GetRun(ctx, "pending-run")
 	if err != nil || run.FinishedAt == nil || run.Failed != 1 || !bytes.Contains(run.Results, []byte("canceled")) {

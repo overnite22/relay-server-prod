@@ -3,14 +3,23 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 )
 
 var snapshotTables = []string{
 	"credentials", "folders", "sources", "entries", "folder_credentials",
 	"entry_attachments", "sync_exclusions", "saved_commands", "command_runs", "ssh_known_hosts", "workspaces", "audit",
+	"app_settings", "trash_items", "trash_folders", "trash_folder_credentials", "trash_entries", "trash_attachments", "trash_credentials", "trash_credential_links", "item_versions",
+	"credential_versions",
+}
+
+// snapshotOptional : tables absentes des sauvegardes antérieures, restaurées vides.
+var snapshotOptional = map[string]bool{
+	"app_settings": true, "trash_items": true, "trash_folders": true, "trash_folder_credentials": true, "trash_entries": true,
+	"trash_attachments": true, "trash_credentials": true, "trash_credential_links": true, "item_versions": true,
+	"credential_versions": true,
 }
 
 type SnapshotCell struct {
@@ -26,6 +35,26 @@ type SnapshotTable struct {
 type Snapshot struct {
 	Version int             `json:"version"`
 	Tables  []SnapshotTable `json:"tables"`
+}
+
+// addedColumns liste les colonnes ajoutées après coup à une table : une
+// sauvegarde antérieure ne les a pas, la restauration garde leur valeur par défaut.
+var addedColumns = map[string][]string{
+	"folders":        {"settings"},
+	"saved_commands": {"description", "category", "enter", "shortcut"},
+}
+
+func compatibleColumns(table string, current, saved []string) bool {
+	a := append([]string{}, current...)
+	b := append([]string{}, saved...)
+	for _, c := range addedColumns[table] {
+		if !slices.Contains(b, c) {
+			a = slices.DeleteFunc(a, func(x string) bool { return x == c })
+		}
+	}
+	slices.Sort(a)
+	slices.Sort(b)
+	return slices.Equal(a, b)
 }
 
 func quoted(name string) string { return `"` + strings.ReplaceAll(name, `"`, `""`) + `"` }
@@ -98,16 +127,18 @@ func (s *Store) RestoreSnapshot(ctx context.Context, snapshot Snapshot, prepare 
 	}
 	tables := map[string]SnapshotTable{}
 	for _, table := range snapshot.Tables {
+		// Old archives included device tokens. Never replace installation access
+		// policy or revive a revoked device when restoring application content.
+		if table.Name == "device_tokens" {
+			continue
+		}
 		if _, ok := tables[table.Name]; ok {
 			return ErrInvalid{"table répétée dans la sauvegarde"}
 		}
+		if !slices.Contains(snapshotTables, table.Name) {
+			return ErrInvalid{"version de sauvegarde incompatible"}
+		}
 		tables[table.Name] = table
-	}
-	// Old archives included device tokens. Never replace installation access
-	// policy or revive a revoked device when restoring application content.
-	delete(tables, "device_tokens")
-	if len(tables) != len(snapshotTables) {
-		return ErrInvalid{"tables de sauvegarde incompatibles"}
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -124,8 +155,18 @@ func (s *Store) RestoreSnapshot(ctx context.Context, snapshot Snapshot, prepare 
 	}
 	for _, name := range snapshotTables {
 		table, ok := tables[name]
-		if !ok {
+		if !ok && !snapshotOptional[name] {
 			return ErrInvalid{"table manquante dans la sauvegarde"}
+		}
+		if !ok {
+			// Les réglages du serveur sont gardés ; la corbeille et l'historique
+			// décrivaient les données remplacées.
+			if name != "app_settings" {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM "+quoted(name)); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT * FROM "+quoted(name)+" LIMIT 0")
 		if err != nil {
@@ -136,9 +177,7 @@ func (s *Store) RestoreSnapshot(ctx context.Context, snapshot Snapshot, prepare 
 		if err != nil {
 			return err
 		}
-		a, _ := json.Marshal(cols)
-		b, _ := json.Marshal(table.Columns)
-		if string(a) != string(b) {
+		if !compatibleColumns(name, cols, table.Columns) {
 			return ErrInvalid{"colonnes de sauvegarde incompatibles"}
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM "+quoted(name)); err != nil {

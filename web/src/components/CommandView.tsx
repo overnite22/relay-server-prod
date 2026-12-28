@@ -21,6 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { commandsApi } from "../api";
 import { FolderIcon, KindIcon } from "../kinds";
 import type { CommandRun, Entry, RunResult, RunStatus, SavedCommand, SessionTab, Tree } from "../types";
+import { hasVariables } from "../snippets";
 import { copyText, pathOf } from "./Dashboard";
 import { Prompt } from "./Modal";
 
@@ -228,6 +229,7 @@ export function CommandView({ tab, active, tree, onToast }: { tab: SessionTab; a
             if (c) {
               setCommand(c.command);
               setSudo(c.sudo);
+              setError(hasVariables(c.command) ? "Cet extrait contient des variables ({host}, {?…}) : une exécution en masse ne les remplace pas, modifiez le texte." : "");
             }
           }}
           title="Commandes enregistrées"
