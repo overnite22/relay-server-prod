@@ -93,8 +93,12 @@ directory. These changes were exercised by the RDP desktop and file-transfer che
 
 ## Relay Desktop connections through the server (2026-12-28)
 
-- `GET /api/entries/{id}/relay` accepts device tokens only and refuses browser sessions. The host and port come from the
-  entry, never from the request (a web entry also allows 80 and 443).
+- `GET /api/entries/{id}/relay` accepts device tokens only and refuses browser sessions. Its host and port come
+  from the entry, never from the request (a web entry also allows 80 and 443).
+- `GET /api/relay` (quick connections, 2027-01-01) takes the host and port from the request, also with a device token
+  only. It grants no more than creating an entry does; `RELAY_QUICK_RELAY=off` disables it.
+- A cut connection can be resumed for 2 minutes, by the same device token and for the same machine only; its random
+  identifier is not enough. Unconfirmed bytes stay in memory (1 MiB at most each way), never on disk.
 - The address actually reached is checked after name resolution: loopback, link-local (cloud metadata), multicast,
   guacd and the listening port of Relay are refused.
 - The token is checked again during the connection; limits apply per user and in total; opening and closing are audited.

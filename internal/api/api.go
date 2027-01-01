@@ -44,6 +44,7 @@ type Options struct {
 	BridgeHost    string
 	RecordingsDir string
 	ListenPort    int    // port d'écoute de Relay, jamais joignable par /entries/{id}/relay
+	NoQuickRelay  bool   // refuse les connexions rapides de Relay Desktop par le serveur
 	PublicOrigin  string // ex. https://relay.example.com ; vide = même hôte
 	Static        http.Handler
 	Log           *slog.Logger
@@ -63,7 +64,8 @@ type Server struct {
 	relays       relayUsage
 	// relayLoopback : boucle locale joignable (développement et tests).
 	relayLoopback bool
-	pingEvery     time.Duration
+	pingEvery     time.Duration // tests ; 0 = relayPing
+	holdFor       time.Duration // tests ; 0 = relayHold
 }
 
 // New construit le serveur.
@@ -239,7 +241,7 @@ func (s *Server) audit(r *http.Request, action, target, detail string) {
 // ---------- Utilisateur / arbre ----------
 
 func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"user": auth.User(r.Context()), "version": Version, "canManageBackups": s.canManageBackups(r), "localAuth": s.localMode(), "isAdmin": s.localAdministrator(r), "admin": s.canManageBackups(r), "features": features})
+	writeJSON(w, http.StatusOK, map[string]any{"user": auth.User(r.Context()), "version": Version, "canManageBackups": s.canManageBackups(r), "localAuth": s.localMode(), "isAdmin": s.localAdministrator(r), "admin": s.canManageBackups(r), "features": s.features()})
 }
 
 func (s *Server) tree(w http.ResponseWriter, r *http.Request) {

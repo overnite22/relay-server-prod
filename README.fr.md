@@ -133,7 +133,13 @@ Hors du réseau du serveur, Relay Desktop 0.4.0 et plus joint les machines à tr
   sont refusés.
 - 128 connexions par utilisateur, 512 au total. Ouverture et fin (durée, volume) sont inscrites au journal d'activité.
   Révoquer l'appareil coupe ses connexions.
-- Le proxy doit transmettre les WebSockets sous `/api/`, comme pour les consoles. Un ping part toutes les 25 secondes.
+- À partir de Relay Desktop 0.4.1, une connexion coupée par le réseau (autre Wi-Fi, proxy redémarré) **reprend où elle
+  s'était arrêtée** : le serveur garde la machine connectée 2 minutes et renvoie ce qui n'était pas arrivé (1 Mio au plus
+  en mémoire dans chaque sens). Redémarrer Relay lui-même termine les connexions.
+- Les connexions rapides (adresse tapée à la main, `GET /api/relay`) passent aussi par le serveur, avec les mêmes
+  adresses refusées et la même trace au journal. Tout utilisateur autorisé peut déjà créer une entrée vers n'importe quelle
+  adresse : ce n'est pas un droit de plus. `RELAY_QUICK_RELAY=off` les retire.
+- Le proxy doit transmettre les WebSockets sous `/api/`, comme pour les consoles. Un ping part toutes les 15 secondes.
 - RDP, SSH et HTTPS restent chiffrés jusqu'à la machine. VNC et HTTP simple ne le sont pas : le proxy qui termine le
   HTTPS peut les lire.
 

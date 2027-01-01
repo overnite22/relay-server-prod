@@ -15,7 +15,13 @@ import (
 
 // features annonce, dans /api/me, les fonctions que les clients plus récents que
 // le serveur doivent détecter (Relay Desktop les masque si elles manquent).
-var features = []string{"trash", "history", "relay"}
+func (s *Server) features() []string {
+	f := []string{"trash", "history", "relay"}
+	if !s.opt.NoQuickRelay {
+		f = append(f, "relay-quick")
+	}
+	return f
+}
 
 func (s *Server) trashRoutes(r chi.Router) {
 	r.Get("/trash", s.listTrash)

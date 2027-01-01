@@ -20,6 +20,7 @@ services:
       RELAY_AUTH_MODE: local
       RELAY_PUBLIC_ORIGIN: ${RELAY_PUBLIC_ORIGIN:-http://localhost:8080}
       RELAY_GUACD_ADDR: guacd:4822
+      RELAY_QUICK_RELAY: ${RELAY_QUICK_RELAY:-on}
       RELAY_BRIDGE_HOST: relay
     volumes: [data:/data]
     depends_on:

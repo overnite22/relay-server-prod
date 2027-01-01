@@ -155,6 +155,7 @@ func run(log *slog.Logger) error {
 		Vault:           v,
 		Auth:            a,
 		ListenPort:      listenPort(env("RELAY_LISTEN", ":8080")),
+		NoQuickRelay:    strings.EqualFold(env("RELAY_QUICK_RELAY", "on"), "off"),
 		GuacdAddr:       env("RELAY_GUACD_ADDR", "guacd:4822"),
 		BridgeHost:      env("RELAY_BRIDGE_HOST", ""),
 		PublicOrigin:    strings.TrimRight(env("RELAY_PUBLIC_ORIGIN", ""), "/"),

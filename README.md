@@ -131,7 +131,13 @@ Away from the network of the server, Relay Desktop 0.4.0 and later reaches the m
   open proxy. The loopback of the server, link-local addresses, guacd and the port of Relay itself are refused.
 - 128 connections per user and 512 in total. Opening and closing (duration, volume) are written to the activity log.
   Revoking the device closes its connections.
-- The reverse proxy must forward WebSockets under `/api/`, as for the consoles. A ping leaves every 25 seconds.
+- Since Relay Desktop 0.4.1, a connection cut by the network (other Wi-Fi, proxy restarted) **resumes where it stopped**:
+  the server keeps the machine connected for 2 minutes and sends again what had not arrived (1 MiB at most in memory each
+  way). Restarting Relay itself ends the connections.
+- Quick connections (an address typed by hand, `GET /api/relay`) go through the server too, with the same refused
+  addresses and the same log. Every authorised user can already create an entry for any address, so this grants nothing
+  more. `RELAY_QUICK_RELAY=off` removes it.
+- The reverse proxy must forward WebSockets under `/api/`, as for the consoles. A ping leaves every 15 seconds.
 - RDP, SSH and HTTPS stay encrypted up to the machine. VNC and plain HTTP do not: the proxy that ends HTTPS can read them.
 
 ## Images and updates

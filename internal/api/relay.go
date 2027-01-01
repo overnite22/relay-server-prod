@@ -26,10 +26,14 @@ import (
 // Passage par le serveur : Relay Desktop, hors du réseau local, joint l'hôte
 // d'une entrée à travers ce WebSocket (octets TCP bruts). Seuls l'hôte et le
 // port de l'entrée sont accessibles : ce n'est ni un proxy ouvert ni un VPN.
+//
+// Connexion rapide (GET /relay) : même passage vers une adresse saisie à la
+// main. Un utilisateur autorisé peut déjà créer une entrée pour n'importe
+// quelle adresse : ce n'est pas un droit de plus. RELAY_QUICK_RELAY=off la coupe.
 
 const (
 	relayDialTime = 6 * time.Second
-	relayPing     = 25 * time.Second // sous le délai d'inactivité des proxys (60 s nginx, 100 s Cloudflare)
+	relayPing     = 15 * time.Second // sous le délai d'inactivité des proxys (60 s nginx, 100 s Cloudflare)
 	relayMisses   = 3
 	relayPerUser  = 128
 	relayTotal    = 512
@@ -40,7 +44,8 @@ const (
 var errRelayForbidden = errors.New("adresse réservée au serveur")
 
 func (s *Server) relayRoutes(r chi.Router) {
-	r.Get("/entries/{id}/relay", s.relayTCP)
+	r.Get("/entries/{id}/relay", s.relayEntry)
+	r.Get("/relay", s.relayQuick)
 }
 
 // relayPorts : ports joignables pour une entrée, le premier par défaut.
@@ -108,6 +113,7 @@ type relayUsage struct {
 	total  int
 	byUser map[string]int
 	groups map[string]*relayGroup
+	links  map[string]*relayLink
 }
 
 // relayGroup réunit les connexions d'un appareil vers une même entrée : une
@@ -204,10 +210,15 @@ func humanBytes(n int64) string {
 	}
 }
 
-func (s *Server) relayTCP(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
-	if auth.Method(ctx) != auth.MethodToken {
-		writeErr(w, http.StatusForbidden, "le passage par le serveur est réservé aux appareils appairés")
+// relayGoal : machine demandée par l'appareil.
+type relayGoal struct {
+	id, name, host string
+	port           int
+	grace          time.Duration
+}
+
+func (s *Server) relayEntry(w http.ResponseWriter, r *http.Request) {
+	if !relayAllowed(w, r) {
 		return
 	}
 	e, host, ok := s.toolTarget(w, r)
@@ -228,19 +239,64 @@ func (s *Server) relayTCP(w http.ResponseWriter, r *http.Request) {
 		}
 		port = p
 	}
+	g := relayGoal{id: e.ID, name: e.Name, host: host, port: port}
+	if e.Kind == store.KindWeb {
+		g.grace = relayGrace
+	}
+	s.relayTCP(w, r, g)
+}
+
+func (s *Server) relayQuick(w http.ResponseWriter, r *http.Request) {
+	if !relayAllowed(w, r) {
+		return
+	}
+	if s.opt.NoQuickRelay {
+		writeErr(w, http.StatusForbidden, "connexion rapide par le serveur désactivée")
+		return
+	}
+	q := r.URL.Query()
+	host := strings.TrimSuffix(strings.TrimPrefix(q.Get("host"), "["), "]")
+	port, err := strconv.Atoi(q.Get("port"))
+	if err != nil || port < 1 || port > 65535 || host == "" || len(host) > 253 ||
+		strings.ContainsFunc(host, func(c rune) bool { return c <= ' ' || c > '~' || strings.ContainsRune("/\\?#@[]", c) }) {
+		s.fail(w, r, store.ErrInvalid{Msg: "hôte ou port invalide"})
+		return
+	}
+	g := relayGoal{id: "quick|" + net.JoinHostPort(host, strconv.Itoa(port)), name: "connexion rapide", host: host, port: port}
+	if q.Get("kind") == store.KindWeb {
+		g.grace = relayGrace
+	}
+	s.relayTCP(w, r, g)
+}
+
+func relayAllowed(w http.ResponseWriter, r *http.Request) bool {
+	if auth.Method(r.Context()) != auth.MethodToken {
+		writeErr(w, http.StatusForbidden, "le passage par le serveur est réservé aux appareils appairés")
+		return false
+	}
+	return true
+}
+
+func (s *Server) relayTCP(w http.ResponseWriter, r *http.Request, goal relayGoal) {
+	ctx := r.Context()
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		s.fail(w, r, store.ErrInvalid{Msg: "WebSocket attendu"})
 		return
 	}
+	// Une connexion n'appartient qu'à l'appareil et à la machine d'origine.
+	key := fmt.Sprintf("%x|%s", hashToken(r.Header.Get("Authorization")), goal.id)
+	if q := r.URL.Query(); q.Has("resume") {
+		s.relayResume(w, r, key, q.Get("resume"), q.Get("received"))
+		return
+	}
 	user := auth.User(ctx)
-	if !s.relays.take(user) {
+	if !s.relays.take(user) && !(s.relays.evict(user) && s.relays.take(user)) {
 		writeErr(w, http.StatusTooManyRequests, "trop de connexions par le serveur")
 		return
 	}
-	defer s.relays.release(user)
-
-	conn, err := s.relayDial(ctx, host, port)
+	conn, err := s.relayDial(ctx, goal.host, goal.port)
 	if err != nil {
+		s.relays.release(user)
 		if errors.Is(err, errRelayForbidden) {
 			writeErr(w, http.StatusForbidden, "adresse interdite : "+errRelayForbidden.Error())
 			return
@@ -251,106 +307,28 @@ func (s *Server) relayTCP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusFailedDependency, map[string]string{"error": "le serveur ne joint pas cette machine", "status": status})
 		return
 	}
-	defer conn.Close()
-	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{"relay-tcp"}})
+	ws, err := relayAccept(w, r)
 	if err != nil {
+		conn.Close()
+		s.relays.release(user)
 		return
 	}
-	defer ws.CloseNow()
-	ws.SetReadLimit(4 << 20)
-
-	address := net.JoinHostPort(host, strconv.Itoa(port))
-	key := fmt.Sprintf("%x|%s", hashToken(r.Header.Get("Authorization")), e.ID)
-	var grace time.Duration
-	if e.Kind == store.KindWeb {
-		grace = relayGrace
+	group := s.relayOpened(key, user, goal.name, net.JoinHostPort(goal.host, strconv.Itoa(goal.port)))
+	l := newRelayLink(conn, key, user, &group.bytes)
+	l.ended = func() {
+		s.relays.forget(l)
+		s.relays.release(user)
+		s.relayClosed(key, user, goal.name, group, goal.grace)
 	}
-	group := s.relayOpened(key, user, e.Name, address)
-	defer s.relayClosed(key, user, e.Name, group, grace)
-	s.relayPump(ctx, ws, conn, &group.bytes, func() bool {
-		_, _, err := s.opt.Auth.Resolve(r)
-		return !errors.Is(err, auth.ErrUnauthenticated) && !errors.Is(err, auth.ErrForbidden)
-	})
+	s.relays.remember(l)
+	go l.read()
+	s.relayServe(r, l, ws, 0)
 }
 
-// relayPump recopie les octets dans les deux sens jusqu'à la fin d'un côté.
-// `allowed` est revérifié régulièrement : révoquer un appareil coupe ses
-// connexions en cours.
-func (s *Server) relayPump(ctx context.Context, ws *websocket.Conn, conn net.Conn, bytes *atomic.Int64, allowed func() bool) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	defer stop()
-
-	go func() {
-		defer cancel()
-		tick := time.NewTicker(s.relayPing())
-		defer tick.Stop()
-		misses, seen := 0, int64(0)
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-			}
-			if !allowed() {
-				ws.Close(websocket.StatusPolicyViolation, "appareil révoqué")
-				return
-			}
-			pctx, done := context.WithTimeout(ctx, s.relayPing())
-			err := ws.Ping(pctx)
-			done()
-			// Un transfert qui avance vaut une réponse au ping.
-			if n := bytes.Load(); err == nil || n != seen {
-				misses, seen = 0, n
-			} else if misses++; misses >= relayMisses {
-				return
-			}
-		}
-	}()
-	go func() {
-		defer cancel()
-		buf := make([]byte, relayFrame)
-		for {
-			typ, rd, err := ws.Reader(ctx)
-			if err != nil || typ != websocket.MessageBinary {
-				return
-			}
-			for {
-				n, err := rd.Read(buf)
-				if n > 0 {
-					bytes.Add(int64(n))
-					if _, werr := conn.Write(buf[:n]); werr != nil {
-						return
-					}
-				}
-				if err != nil {
-					break
-				}
-			}
-		}
-	}()
-	buf := make([]byte, relayFrame)
-	for {
-		n, err := conn.Read(buf)
-		if n > 0 {
-			bytes.Add(int64(n))
-			if werr := ws.Write(ctx, websocket.MessageBinary, buf[:n]); werr != nil {
-				return
-			}
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				ws.Close(websocket.StatusNormalClosure, "")
-			}
-			return
-		}
+func relayAccept(w http.ResponseWriter, r *http.Request) (*websocket.Conn, error) {
+	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{relayV2, relayV1}})
+	if err == nil {
+		ws.SetReadLimit(4 << 20)
 	}
-}
-
-func (s *Server) relayPing() time.Duration {
-	if s.pingEvery > 0 {
-		return s.pingEvery
-	}
-	return relayPing
+	return ws, err
 }
